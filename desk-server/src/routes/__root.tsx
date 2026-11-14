@@ -13,14 +13,14 @@ export const Route = createRootRoute({
         content:
           "Operator desk for an Arc testnet settlement demonstration. Real transactions are capped native USDC transfers on chain 5042002 only. Testnet tokens have no value. Not a financial service.",
       },
-      { name: "theme-color", content: "#10231c" },
+      { name: "theme-color", content: "#050a1e" },
     ],
     links: [
       { rel: "icon", type: "image/svg+xml", href: "/favicon.svg" },
       { rel: "stylesheet", href: appCss },
       {
         rel: "stylesheet",
-        href: "https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500&family=Outfit:wght@420;520;640;760&display=swap",
+        href: "https://fonts.googleapis.com/css2?family=Funnel+Display:wght@500;600;700&family=IBM+Plex+Mono:wght@400;500&family=Schibsted+Grotesk:wght@400;500;600;700&display=swap",
       },
     ],
   }),

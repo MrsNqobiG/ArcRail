@@ -72,3 +72,14 @@ test("formatting helpers", () => {
   assert.equal(elapsed(at(0), at(2500)), "2.5 s");
   assert.equal(elapsed(undefined, at(1)), "");
 });
+
+test("the current stage is the failure, else the running one, else the last passed", async () => {
+  const { currentStage } = await import("./model.ts");
+  assert.equal(currentStage(emptyStages()), null);
+  let stages = applyStep(emptyStages(), step("notice", "ok", 0));
+  assert.equal(currentStage(stages), "notice");
+  stages = applyStep(stages, step("pin", "info", 1));
+  assert.equal(currentStage(stages), "pin");
+  stages = applyStep(stages, step("funds", "fail", 2));
+  assert.equal(currentStage(stages), "funds");
+});

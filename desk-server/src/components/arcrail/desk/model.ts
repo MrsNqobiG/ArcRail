@@ -291,3 +291,72 @@ export async function readNdjson(
   if (buf.trim()) take(buf);
   return doneMsg ?? { ok: false, error: "The desk closed the stream without a result." };
 }
+
+/** The parts of the back end that take part in a transfer, as drawn on the map. */
+export type NodeId = "browser" | "policy" | "signer" | "log" | "operator" | "witness" | "chain";
+export type WireId = "browser-server" | "server-operators" | "operators-chain";
+
+/** Which parts act at each stage, and one sentence on what they do. Mirrors treasury.server.ts. */
+export const STAGE_FLOW: Record<
+  StageId,
+  { short: string; nodes: readonly NodeId[]; wires: readonly WireId[]; say: string }
+> = {
+  notice: {
+    short: "Notice",
+    nodes: ["browser", "policy"],
+    wires: ["browser-server"],
+    say: "Your browser sends the confirmation. Without it the server stops here.",
+  },
+  screen: {
+    short: "Policy",
+    nodes: ["policy"],
+    wires: [],
+    say: "The policy engine checks the destination lock, the caps and the sanctions list. No network, no key.",
+  },
+  pin: {
+    short: "Chain",
+    nodes: ["policy", "operator"],
+    wires: ["server-operators"],
+    say: "The server asks an operator which chain it is on. Anything but 5042002 stops here.",
+  },
+  funds: {
+    short: "Balance",
+    nodes: ["policy", "operator", "chain"],
+    wires: ["server-operators", "operators-chain"],
+    say: "The server reads the sender’s live balance from Arc.",
+  },
+  simulate: {
+    short: "Simulate",
+    nodes: ["policy", "operator"],
+    wires: ["server-operators"],
+    say: "The operator dry-runs the transfer and returns the gas. The worst-case fee is checked against a ceiling.",
+  },
+  broadcast: {
+    short: "Sign",
+    nodes: ["signer", "operator", "chain"],
+    wires: ["server-operators", "operators-chain"],
+    say: "The signer uses the key once, fixes the hash locally, and hands the signed transfer to the operator.",
+  },
+  include: {
+    short: "Block",
+    nodes: ["chain", "operator", "policy"],
+    wires: ["operators-chain", "server-operators"],
+    say: "Arc includes it in a block. The server compares the receipt, field by field, with what it signed.",
+  },
+  corroborate: {
+    short: "Witness",
+    nodes: ["witness", "chain", "log"],
+    wires: ["operators-chain", "server-operators"],
+    say: "A different operator must return the same receipt. Only then is it written to the log as settled.",
+  },
+};
+
+/** The stage the server is on now, or the one that stopped the run, or the last one passed. */
+export function currentStage(stages: Record<StageId, StageView>): StageId | null {
+  const order = STAGES.map((s) => s.id);
+  const failed = order.find((id) => stages[id].level === "fail");
+  if (failed) return failed;
+  const running = order.findLast((id) => stages[id].level === "run");
+  if (running) return running;
+  return order.findLast((id) => stages[id].level === "ok") ?? null;
+}

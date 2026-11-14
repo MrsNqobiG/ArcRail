@@ -1,12 +1,23 @@
-import { ChevronDown, ExternalLink, RefreshCw } from "lucide-react";
+import {
+  Check,
+  ChevronDown,
+  Droplets,
+  ExternalLink,
+  Loader2,
+  Lock,
+  RefreshCw,
+  Send,
+  TriangleAlert,
+  Undo2,
+} from "lucide-react";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { toast } from "sonner";
-import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { cn } from "@/lib/utils";
 import { Chip, Panel } from "../bits";
 import {
   applyStep,
+  currentStage,
   clock,
   emptyStages,
   foldFacts,
@@ -23,10 +34,10 @@ import {
   type TraceStep,
 } from "../desk/model";
 import {
+  BackendMap,
   CopyButton,
-  FlowStage,
+  Corridor,
   NetworkStrip,
-  Pipeline,
   Receipt,
   type FlowPhase,
 } from "../desk/parts";
@@ -45,6 +56,7 @@ export function SettleView({ paymentId }: { paymentId?: string | null }) {
   const [payId, setPayId] = useState(paymentId ?? "");
   const [busy, setBusy] = useState(false);
   const [reverse, setReverse] = useState(false);
+  const [picked, setPicked] = useState<StageId | null>(null);
   const [trace, setTrace] = useState<TraceStep[]>([]);
   const [stages, setStages] = useState<Record<StageId, StageView>>(emptyStages);
   const [last, setLast] = useState<Settlement | null>(null);
@@ -199,6 +211,7 @@ export function SettleView({ paymentId }: { paymentId?: string | null }) {
     busyRef.current = true;
     setBusy(true);
     setReverse(isSweep);
+    setPicked(null);
     setProof(null);
     setLast(null);
     setOutcome(null);
@@ -298,6 +311,8 @@ export function SettleView({ paymentId }: { paymentId?: string | null }) {
             : busy
               ? "checking"
               : "idle";
+  const liveStage = currentStage(stages);
+  const focus: StageId = (busy ? liveStage : (picked ?? liveStage)) ?? "notice";
   const hourMax = Number(status?.caps.perHour ?? 5);
   const hourSpent = Number(status?.caps.spentThisHour ?? 0);
   const hourRatio = hourMax > 0 ? Math.min(1, hourSpent / hourMax) : 0;
@@ -306,43 +321,32 @@ export function SettleView({ paymentId }: { paymentId?: string | null }) {
   return (
     <div className="space-y-4">
       <header className="flex flex-wrap items-end justify-between gap-3">
-        <div className="max-w-2xl">
-          <p className="font-mono text-xs tracking-wide text-primary">
-            Arc testnet · chain 5042002 · no monetary value
+        <div>
+          <p className="text-xs font-medium uppercase tracking-[0.2em] text-sky">
+            Arc testnet · no monetary value
           </p>
-          <h1 className="mt-1.5 text-2xl font-semibold tracking-tight sm:text-3xl">
-            Watch one transfer reach the chain
+          <h1 className="mt-1 text-3xl font-semibold tracking-tight sm:text-5xl">
+            Watch a transfer <span className="text-brand">reach the chain</span>
           </h1>
-          <p className="mt-2 text-sm leading-relaxed text-muted-foreground">
-            Every stage below is reported by the server as it happens. A hash appears only after a
-            node accepts the signed transaction, and “settled” means two independent sources
-            returned the same receipt.
-          </p>
         </div>
-        <Button
-          variant="outline"
-          className="h-10 gap-2"
+        <button
+          type="button"
+          className="glass glass-dusk inline-flex h-11 items-center gap-2 rounded-full px-4 text-sm font-medium disabled:opacity-40"
           onClick={() => void load(true)}
           disabled={busy}
         >
           <RefreshCw className="h-4 w-4" aria-hidden="true" /> Refresh
-        </Button>
+        </button>
       </header>
 
       {offline && (
-        <p
-          role="alert"
-          className="rounded-xl border border-destructive/50 bg-destructive/10 px-4 py-3 text-sm"
-        >
-          The desk server is not answering. Figures on this page may be stale. Nothing can be signed
-          until it returns.
+        <p role="alert" className="glass glass-alert rounded-plate px-4 py-3 text-sm">
+          The desk server is not answering. Figures may be stale. Nothing can be signed until it
+          returns.
         </p>
       )}
       {status?.error && !offline && (
-        <p
-          role="alert"
-          className="rounded-xl border border-warning/50 bg-warning/10 px-4 py-3 text-sm"
-        >
+        <p role="alert" className="glass glass-alert rounded-plate px-4 py-3 text-sm">
           Arc testnet could not be read: {status.error}
         </p>
       )}
@@ -353,11 +357,15 @@ export function SettleView({ paymentId }: { paymentId?: string | null }) {
         <FundGuide address={status.desk.address} faucet={status.faucet} onCopy={copy} />
       )}
 
-      <FlowStage
+      <Corridor
         status={status}
         reverse={reverse}
         amount={facts.amount ?? amount}
         phase={phase}
+        stages={stages}
+        focus={focus}
+        onFocus={setPicked}
+        facts={facts}
         onCopy={copy}
       />
 
@@ -367,10 +375,8 @@ export function SettleView({ paymentId }: { paymentId?: string | null }) {
             <p
               role="status"
               className={cn(
-                "rounded-2xl border px-4 py-3 text-sm leading-relaxed",
-                outcome.ok
-                  ? "border-primary/50 bg-primary/10"
-                  : "border-destructive/50 bg-destructive/10",
+                "glass rounded-plate px-4 py-3 text-sm leading-relaxed",
+                outcome.ok ? "glass-rail" : "glass-alert",
               )}
             >
               <span className="font-semibold">{outcome.ok ? "Done. " : "Stopped. "}</span>
@@ -380,27 +386,29 @@ export function SettleView({ paymentId }: { paymentId?: string | null }) {
           {last?.txHash && (
             <Receipt last={last} onCopy={copy} onProve={(hash) => void prove(hash, true)} />
           )}
-          <Pipeline stages={stages} busy={busy} facts={facts} />
+          <BackendMap focus={focus} live={busy} operator={facts.rpc} />
           <RawTrace trace={trace} />
         </div>
 
         <aside className="space-y-4 lg:sticky lg:top-36">
-          <Panel title="Transfer">
-            <label
-              className="block text-xs font-medium text-muted-foreground"
-              htmlFor="desk-amount"
-            >
-              Amount in testnet USDC · max {status?.caps.perTx ?? "1.000000"}
+          <Panel title="Send">
+            <label className="sr-only" htmlFor="desk-amount">
+              Amount in testnet USDC
             </label>
-            <Input
-              id="desk-amount"
-              value={amount}
-              onChange={(e) => setAmount(e.target.value)}
-              className="mt-1 h-11 font-mono text-base"
-              inputMode="decimal"
-              autoComplete="off"
-              disabled={busy}
-            />
+            <div className="flex items-baseline gap-2">
+              <Input
+                id="desk-amount"
+                value={amount}
+                onChange={(e) => setAmount(e.target.value)}
+                className="h-12 rounded-plate border-border bg-void/60 font-mono text-xl"
+                inputMode="decimal"
+                autoComplete="off"
+                disabled={busy}
+              />
+              <span className="shrink-0 text-xs text-haze">
+                max {status?.caps.perTx ?? "1.000000"}
+              </span>
+            </div>
             <div className="mt-2 flex flex-wrap gap-1.5" role="group" aria-label="Amount presets">
               {PRESETS.map((p) => (
                 <button
@@ -409,113 +417,106 @@ export function SettleView({ paymentId }: { paymentId?: string | null }) {
                   disabled={busy}
                   onClick={() => setAmount(p)}
                   aria-pressed={amount === p}
-                  className={cn(
-                    "min-h-9 rounded-full border px-3 font-mono text-xs transition-colors",
-                    amount === p
-                      ? "border-primary/50 bg-primary/15 text-primary"
-                      : "border-border text-muted-foreground hover:text-foreground",
-                  )}
+                  className="glass glass-dusk min-h-9 rounded-full px-3 font-mono text-xs text-ink"
                 >
                   {p}
                 </button>
               ))}
             </div>
 
-            <div className="mt-3 rounded-lg border border-border bg-background px-3 py-2">
-              <div className="text-xs text-muted-foreground">
-                Recipient · locked to the receiver wallet
-              </div>
-              <div className="mt-0.5 break-all font-mono text-xs">
-                {status?.receiver.address ?? "reading…"}
-              </div>
+            <div className="mt-3 flex items-center gap-2 text-xs text-haze">
+              <Lock className="h-3.5 w-3.5 shrink-0 text-ember" aria-hidden="true" />
+              <span>
+                To the receiver wallet only{" "}
+                <span className="font-mono text-mist">{short(status?.receiver.address, 6, 4)}</span>
+              </span>
             </div>
 
             <div className="mt-3">
-              <div className="flex justify-between text-xs text-muted-foreground">
-                <span>Hourly cap</span>
+              <div className="flex justify-between text-xs text-haze">
+                <span>This hour</span>
                 <span className="font-mono tabular-nums">
                   {status?.caps.spentThisHour ?? "0"} / {status?.caps.perHour ?? "5"}
                 </span>
               </div>
-              <div
-                className="mt-1 h-1.5 overflow-hidden rounded-full bg-secondary"
-                aria-hidden="true"
-              >
+              <div className="mt-1 h-1.5 overflow-hidden rounded-full bg-dusk" aria-hidden="true">
                 <div
-                  className="rail-bar h-full w-full bg-primary"
+                  className="rail-bar bg-brand h-full w-full"
                   style={{ transform: `scaleX(${hourRatio})` }}
                 />
               </div>
-              <p className="mt-1 text-xs text-muted-foreground">
-                {status?.caps.gasReserve ?? "0.002"} is always held back for gas.
-              </p>
             </div>
 
             {preview && (
               <p
                 role="status"
                 className={cn(
-                  "mt-3 rounded-lg border px-3 py-2 text-xs leading-relaxed",
-                  preview.ok ? "border-primary/30 text-primary" : "border-warning/40 text-warning",
+                  "mt-3 flex items-start gap-2 rounded-plate border px-3 py-2 text-xs leading-relaxed",
+                  preview.ok ? "border-sky/40 text-sky" : "border-ember/40 text-ember",
                 )}
               >
-                <span className="font-semibold">
-                  {preview.ok ? "Dry run passes. " : "Would be refused. "}
+                {preview.ok ? (
+                  <Check className="mt-0.5 h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                ) : (
+                  <TriangleAlert className="mt-0.5 h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                )}
+                <span>
+                  <span className="font-semibold">
+                    {preview.ok ? "Dry run passes. " : "Would stop. "}
+                  </span>
+                  {preview.detail}
                 </span>
-                {preview.detail}
               </p>
             )}
 
-            <label className="mt-3 flex cursor-pointer items-start gap-3 text-sm leading-relaxed">
+            <label className="mt-3 flex cursor-pointer items-start gap-3 text-sm leading-relaxed text-mist">
               <input
                 type="checkbox"
-                className="mt-1 h-4 w-4 accent-[var(--primary)]"
+                className="mt-1 h-4 w-4 accent-[var(--color-cobalt)]"
                 checked={ack}
                 onChange={(e) => confirmAck(e.target.checked)}
               />
               <span>
-                I understand this moves only valueless Arc testnet USDC between this desk’s own two
-                wallets. It is not a payment, a financial service, or advice.
+                Valueless testnet USDC, between this desk’s own two wallets. Not a financial
+                service.
               </span>
             </label>
 
-            <Button
+            <button
+              type="button"
               disabled={!canRun}
               onClick={send}
-              className="mt-3 h-12 w-full text-base font-semibold"
+              className="bg-brand mt-3 flex h-13 w-full items-center justify-center gap-2 rounded-full text-lg font-bold text-white transition-[filter,scale] hover:brightness-110 active:scale-[0.98] disabled:cursor-not-allowed disabled:opacity-40"
             >
-              {busy ? "Running…" : funded ? "Sign and broadcast" : "Run the checks"}
-            </Button>
-            <Button
-              variant="outline"
+              {busy ? (
+                <Loader2 className="h-5 w-5 animate-spin" aria-hidden="true" />
+              ) : (
+                <Send className="h-5 w-5" aria-hidden="true" />
+              )}
+              {busy ? "Running" : funded ? "Sign and broadcast" : "Run the checks"}
+            </button>
+            <button
+              type="button"
               disabled={!canRun}
               onClick={sweep}
-              className="mt-2 h-10 w-full"
+              className="glass glass-dusk mt-2 flex h-11 w-full items-center justify-center gap-2 rounded-full text-sm font-medium disabled:cursor-not-allowed disabled:opacity-40"
             >
-              Sweep receiver back to desk
-            </Button>
-            <p className="mt-2 text-xs leading-relaxed text-muted-foreground">
-              {!ack
-                ? "Tick the confirmation to enable signing."
-                : funded
-                  ? "The same request is never signed twice. Keys stay on the server."
-                  : "With an empty desk the run stops at the balance check and no hash is created."}
-            </p>
+              <Undo2 className="h-4 w-4" aria-hidden="true" /> Sweep back to desk
+            </button>
+            {!ack && <p className="mt-2 text-xs text-haze">Tick the box to enable.</p>}
 
-            <details className="mt-3 text-xs text-muted-foreground">
-              <summary className="cursor-pointer select-none py-1">
-                Link to a rehearsal payment (optional)
-              </summary>
+            <details className="mt-3 text-xs text-haze">
+              <summary className="select-none py-1">Link a rehearsal payment</summary>
               <Input
                 value={payId}
                 onChange={(e) => setPayId(e.target.value)}
-                placeholder="payment id from the Payments tab"
+                placeholder="payment id"
+                aria-label="Rehearsal payment id"
                 className="mt-1 h-10 font-mono text-xs"
                 disabled={busy}
               />
               <p className="mt-1 leading-relaxed">
-                The amount must match an APPROVED rehearsal payment. Its journal is marked settled
-                only against a corroborated receipt.
+                Amount must match an APPROVED rehearsal payment.
               </p>
             </details>
           </Panel>
@@ -535,12 +536,8 @@ export function SettleView({ paymentId }: { paymentId?: string | null }) {
             ) : undefined
           }
         >
-          <p className="text-sm leading-relaxed text-muted-foreground">
-            Asks all four operators and the public explorer again, from scratch. The broadcast
-            response is never used as proof.
-          </p>
           <form
-            className="mt-3 flex flex-col gap-2 sm:flex-row"
+            className="flex flex-col gap-2 sm:flex-row"
             onSubmit={(e) => {
               e.preventDefault();
               void prove(
@@ -556,44 +553,40 @@ export function SettleView({ paymentId }: { paymentId?: string | null }) {
               onChange={(e) => setLookup(e.target.value)}
               placeholder="0x… transaction hash"
               aria-label="Transaction hash"
-              className="h-10 font-mono text-xs"
+              className="h-11 rounded-full bg-void/60 px-4 font-mono text-xs"
               spellCheck={false}
             />
-            <Button
+            <button
               type="submit"
-              variant="outline"
-              className="h-10"
+              className="glass glass-cobalt h-11 shrink-0 rounded-full px-5 text-sm font-semibold text-white disabled:opacity-40"
               disabled={proving || lookup.trim().length !== 66}
             >
               {proving ? "Reading…" : "Verify"}
-            </Button>
+            </button>
           </form>
           <button
             type="button"
-            className="mt-2 min-h-9 text-sm text-primary underline underline-offset-4 disabled:opacity-50"
+            className="mt-2 min-h-9 text-sm text-sky underline underline-offset-4 disabled:opacity-50"
             disabled={proving}
             onClick={() => void provePublic()}
           >
-            Try it on a recent public transfer
+            Try a recent public transfer
           </button>
+          <p className="text-xs text-haze">
+            Four operators and the explorer are asked again, from scratch.
+          </p>
           {proof && <ProofResult proof={proof} />}
         </Panel>
 
-        <Panel
-          title="Signed by this desk"
-          right={<Chip>{status?.settlements.length ?? 0} on record</Chip>}
-        >
+        <Panel title="Signed by this desk" right={<Chip>{status?.settlements.length ?? 0}</Chip>}>
           {!status || status.settlements.length === 0 ? (
-            <p className="text-sm leading-relaxed text-muted-foreground">
-              No transaction has been signed here yet. Funding the desk address does not, by itself,
-              move anything.
-            </p>
+            <p className="text-sm text-haze">Nothing signed yet.</p>
           ) : (
             <ul className="space-y-2">
               {status.settlements.map((s) => (
                 <li
                   key={s.txHash}
-                  className="flex flex-wrap items-center gap-x-3 gap-y-1 rounded-lg border border-border px-3 py-2"
+                  className="flex flex-wrap items-center gap-x-3 gap-y-1 rounded-plate border border-border bg-void/40 px-3 py-2"
                 >
                   <Chip
                     tone={
@@ -607,14 +600,12 @@ export function SettleView({ paymentId }: { paymentId?: string | null }) {
                     {s.corroborated ? "settled" : s.status}
                   </Chip>
                   <span className="font-mono text-xs tabular-nums">{s.amount}</span>
-                  <span className="font-mono text-xs text-muted-foreground">
-                    block {s.blockNumber ?? "—"}
-                  </span>
-                  <span className="font-mono text-xs text-muted-foreground">{clock(s.at)}</span>
+                  <span className="font-mono text-xs text-haze">#{s.blockNumber ?? "—"}</span>
+                  <span className="font-mono text-xs text-haze">{clock(s.at)}</span>
                   <span className="ml-auto flex items-center gap-1">
                     <button
                       type="button"
-                      className="min-h-9 font-mono text-xs text-primary underline-offset-4 hover:underline"
+                      className="min-h-9 font-mono text-xs text-sky underline-offset-4 hover:underline"
                       onClick={() => void prove(s.txHash, true)}
                     >
                       {short(s.txHash, 10, 6)}
@@ -624,7 +615,7 @@ export function SettleView({ paymentId }: { paymentId?: string | null }) {
                       target="_blank"
                       rel="noopener noreferrer"
                       aria-label="Open on the explorer"
-                      className="inline-flex h-9 w-9 items-center justify-center rounded-md text-muted-foreground hover:bg-secondary hover:text-foreground"
+                      className="inline-flex h-9 w-9 items-center justify-center rounded-full text-mist hover:bg-twilight hover:text-ink"
                     >
                       <ExternalLink className="h-4 w-4" aria-hidden="true" />
                     </a>
@@ -651,56 +642,38 @@ function FundGuide({
   return (
     <section
       aria-label="Fund the desk"
-      className="rounded-2xl border border-warning/40 bg-warning/10 p-4 sm:p-5"
+      className="glass glass-volt flex flex-wrap items-center gap-x-4 gap-y-3 rounded-plate px-4 py-3"
     >
-      <h2 className="text-base font-semibold text-warning">
-        The desk wallet is empty, so nothing can be signed yet
-      </h2>
-      <p className="mt-1 text-sm leading-relaxed text-muted-foreground">
-        Circle’s faucet is a separate human check. This desk does not call it and does not bypass
-        it. Until testnet USDC arrives, a run stops at the balance stage and no hash is created.
-      </p>
-      <ol className="mt-3 grid gap-2 text-sm md:grid-cols-3">
-        <li className="rounded-xl border border-warning/30 bg-background px-3 py-2.5">
-          <div className="text-xs font-semibold uppercase tracking-widest text-muted-foreground">
-            1 · Copy the desk address
-          </div>
-          <div className="mt-1 flex items-center gap-1">
-            <span className="min-w-0 break-all font-mono text-xs">{address}</span>
-            <CopyButton value={address} label="Desk address" onCopy={onCopy} />
-          </div>
-        </li>
-        <li className="rounded-xl border border-warning/30 bg-background px-3 py-2.5">
-          <div className="text-xs font-semibold uppercase tracking-widest text-muted-foreground">
-            2 · Request testnet USDC
-          </div>
-          <a
-            href={faucet}
-            target="_blank"
-            rel="noopener noreferrer"
-            className="mt-1 inline-flex min-h-9 items-center gap-1.5 font-medium text-primary underline underline-offset-4"
-          >
-            Open faucet.circle.com <ExternalLink className="h-3.5 w-3.5" aria-hidden="true" />
-          </a>
-          <p className="text-xs text-muted-foreground">Choose USDC on Arc Testnet.</p>
-        </li>
-        <li className="rounded-xl border border-warning/30 bg-background px-3 py-2.5">
-          <div className="text-xs font-semibold uppercase tracking-widest text-muted-foreground">
-            3 · Come back
-          </div>
-          <p className="mt-1 text-sm">
-            The balance is re-read from Arc every few seconds. This notice disappears when funds
-            land.
-          </p>
-        </li>
-      </ol>
+      <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full bg-ember text-void">
+        <Droplets className="h-5 w-5" aria-hidden="true" />
+      </span>
+      <div className="min-w-0 flex-1 basis-64">
+        <h2 className="text-base font-semibold">Desk wallet is empty</h2>
+        <p className="text-sm text-mist">
+          Runs stop at Balance until testnet USDC arrives. The faucet is Circle’s own human check.
+        </p>
+      </div>
+      <div className="flex min-w-0 items-center gap-1 rounded-full border border-border bg-void/60 py-1 pl-4 pr-1">
+        <span className="min-w-0 truncate font-mono text-xs" title={address}>
+          {short(address, 10, 8)}
+        </span>
+        <CopyButton value={address} label="Desk address" onCopy={onCopy} />
+      </div>
+      <a
+        href={faucet}
+        target="_blank"
+        rel="noopener noreferrer"
+        className="glass glass-cobalt inline-flex h-11 items-center gap-1.5 rounded-full px-5 text-sm font-semibold text-white"
+      >
+        Open faucet <ExternalLink className="h-3.5 w-3.5" aria-hidden="true" />
+      </a>
     </section>
   );
 }
 
 function RawTrace({ trace }: { trace: TraceStep[] }) {
   return (
-    <details className="group rounded-2xl border border-border bg-card">
+    <details className="group glass rounded-plate">
       <summary className="flex cursor-pointer select-none items-center justify-between gap-2 px-4 py-3 text-sm font-medium sm:px-5">
         <span>
           Raw server trace · {trace.length} {trace.length === 1 ? "event" : "events"}
@@ -723,7 +696,7 @@ function RawTrace({ trace }: { trace: TraceStep[] }) {
                 <span
                   className={
                     step.level === "ok"
-                      ? "text-primary"
+                      ? "text-sky"
                       : step.level === "fail"
                         ? "text-destructive"
                         : "text-muted-foreground"
@@ -776,7 +749,7 @@ function ProofResult({ proof }: { proof: Proof }) {
             <span
               className={cn(
                 "truncate font-mono",
-                w.ok && w.blockNumber ? "text-primary" : "text-muted-foreground",
+                w.ok && w.blockNumber ? "text-sky" : "text-muted-foreground",
               )}
             >
               {w.ok
@@ -802,7 +775,7 @@ function ProofResult({ proof }: { proof: Proof }) {
 
 function Notice({ status }: { status: Status | null }) {
   return (
-    <details className="group rounded-xl border border-border bg-card">
+    <details className="group glass rounded-plate">
       <summary className="flex cursor-pointer select-none items-start justify-between gap-2 px-4 py-3 text-sm leading-relaxed">
         <span>
           <span className="font-semibold">What this is not. </span>

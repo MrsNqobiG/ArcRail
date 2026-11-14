@@ -33,10 +33,10 @@ export function Chip({
 }) {
   const tones: Record<string, string> = {
     slate: "border-border bg-secondary text-muted-foreground",
-    emerald: "border-primary/40 bg-primary/15 text-primary",
+    emerald: "border-primary/40 bg-primary/15 text-sky",
     amber: "border-warning/40 bg-warning/15 text-warning",
     rose: "border-destructive/40 bg-destructive/15 text-destructive",
-    teal: "border-primary/30 bg-primary/10 text-primary",
+    teal: "border-primary/30 bg-primary/10 text-sky",
     violet: "border-border bg-secondary text-foreground",
   };
   return (
@@ -119,7 +119,7 @@ export function Panel({
   right?: ReactNode;
 }) {
   return (
-    <div className={cn("rounded-xl border border-border bg-card", className)}>
+    <div className={cn("glass rounded-plate", className)}>
       {title ? (
         <div className="flex items-center justify-between gap-2 border-b border-border px-4 py-3">
           <div className="text-xs font-semibold uppercase tracking-widest text-muted-foreground">
@@ -160,7 +160,7 @@ export function RefTabs({
           className={cn(
             "min-h-11 rounded-lg px-3 py-1.5 text-xs font-medium transition-colors",
             active === t.id
-              ? "bg-primary/15 text-primary ring-1 ring-primary/40"
+              ? "bg-primary/15 text-sky ring-1 ring-primary/40"
               : "bg-secondary text-muted-foreground hover:text-foreground",
           )}
         >

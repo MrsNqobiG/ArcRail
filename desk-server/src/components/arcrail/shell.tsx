@@ -118,7 +118,7 @@ export function Shell({
             onClick={() => setView("settle")}
             className="flex items-center gap-3 text-left"
           >
-            <span className="flex h-10 w-10 items-center justify-center rounded-lg border border-primary/40 bg-primary/10 text-primary">
+            <span className="flex h-10 w-10 items-center justify-center rounded-lg border border-primary/40 bg-primary/10 text-sky">
               <svg
                 width="18"
                 height="18"
@@ -177,7 +177,7 @@ export function Shell({
               className={cn(
                 "min-h-11 shrink-0 rounded-lg px-3 text-left transition-colors",
                 view === item.id
-                  ? "bg-primary/15 text-primary ring-1 ring-primary/40"
+                  ? "bg-primary/15 text-sky ring-1 ring-primary/40"
                   : "text-muted-foreground hover:bg-secondary hover:text-foreground",
               )}
             >
@@ -208,7 +208,7 @@ export function Shell({
                 className={cn(
                   "min-h-11 shrink-0 rounded-full border px-3 text-xs font-medium",
                   view === item.id
-                    ? "border-primary/50 bg-primary/15 text-primary"
+                    ? "border-primary/50 bg-primary/15 text-sky"
                     : "border-border text-muted-foreground",
                 )}
               >
