@@ -1,5 +1,4 @@
 import { createRootRoute, HeadContent, Outlet, Scripts } from "@tanstack/react-router";
-import { Toaster } from "@/components/ui/sonner";
 import appCss from "../styles.css?url";
 
 export const Route = createRootRoute({
@@ -11,7 +10,7 @@ export const Route = createRootRoute({
       {
         name: "description",
         content:
-          "Operator desk for an Arc testnet settlement demonstration. Real transactions are capped native USDC transfers on chain 5042002 only. Testnet tokens have no value. Not a financial service.",
+          "Send a capped native USDC transfer on Arc testnet, watch every back-end step, then verify the result yourself. Test tokens have no value. Not a financial service.",
       },
       { name: "theme-color", content: "#050a1e" },
     ],
@@ -31,7 +30,6 @@ export const Route = createRootRoute({
       </head>
       <body>
         <Outlet />
-        <Toaster />
         <Scripts />
       </body>
     </html>

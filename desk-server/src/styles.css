@@ -106,6 +106,17 @@
   summary {
     cursor: pointer;
   }
+  details > summary {
+    list-style: none;
+  }
+  details > summary::after {
+    content: "+";
+    float: right;
+    color: var(--color-haze);
+  }
+  details[open] > summary::after {
+    content: "−";
+  }
   :focus-visible {
     outline: 2px solid var(--color-rail);
     outline-offset: 2px;
@@ -262,20 +273,24 @@
   animation: node-active 1.8s ease-in-out infinite;
 }
 
-.wire-flow {
-  stroke-dasharray: 6 10;
-  animation: wire-flow 0.7s linear infinite;
+/* The transfer: it moves only when the server reports a new stage. */
+.capsule {
+  transition:
+    left 520ms var(--ease-rail),
+    top 520ms var(--ease-rail),
+    background-color 200ms ease-out;
+  box-shadow: 0 0 22px 2px color-mix(in oklab, var(--color-ember) 55%, transparent);
 }
 
 @media (prefers-reduced-motion: reduce) {
   .desk-live,
   .station-now,
-  .node-active,
-  .wire-flow {
+  .node-active {
     animation: none;
   }
   .rail-bar,
-  .rail-bar-y {
+  .rail-bar-y,
+  .capsule {
     transition: none;
   }
 }

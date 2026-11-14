@@ -1,72 +1,95 @@
 # ArcRail Desk
 
-Operator demonstration for **Arc testnet only** (chain id `5042002`).
+Send a capped native USDC transfer on **Arc testnet** (chain `5042002`), watch every back-end step as it happens, then prove the result without trusting the desk or any single node operator.
 
-The Desk can sign one native USDC transfer between two wallets whose keys it generated and holds. Testnet USDC is not redeemable and is not money. Mainnet chain `5042` is not configured and is refused before any key is used.
+Testnet only. Test USDC has no value. This is an operator demonstration, not a financial service.
 
 ## What is real
 
-- Balances, chain id, gas estimate, broadcast, inclusion, and a second operator (or the public explorer) are read from Arc testnet.
-- A transfer is shown as settled only when two independent sources return the same receipt.
-- A refusal does not invent a transaction hash.
+- The transfer is a real signed EIP-1559 transaction, broadcast to Arc testnet's public operators.
+- Every stage on screen is reported by the server when it happens. The screen never animates ahead of it.
+- "Settled" is a proof the desk recomputes itself (below), not an operator's say-so.
 
 ## What is not
 
-- Not a bank, payment system, crypto-asset service provider, or financial adviser.
-- Not FIC-registered. Not an authorised FSP. Not legal advice.
-- The Library and the guided tour are a local rehearsal. They do not call a custodian and do not submit transactions.
-- Third-party addresses are refused. No personal information is collected.
-- Caps: 1 testnet USDC per transfer, 5 per rolling hour, gas held back.
-- Circle’s faucet is a separate human check. This app does not call it and does not bypass it.
+- No mainnet. Chain `5042` is not configured and is refused before any key is used.
+- No third parties. The only destination is the desk's own second wallet. The API has no destination field.
+- No value. Caps are 1 USDC per transfer and 5 per rolling hour, of tokens that cannot be redeemed.
 
 ## Run it
 
-Needs Node 22.18 or newer.
+Needs Node 22.18 or later.
 
 ```bash
-npm ci
-npm run dev        # http://127.0.0.1:8080 — loopback only
+npm install
 ```
 
-| Command                          | What it does                                          |
-| -------------------------------- | ----------------------------------------------------- |
-| `npm run check`                  | Typecheck, lint, and the offline unit tests           |
-| `npm run test:live`              | Read-only tests against Arc testnet. They never spend |
-| `npm run build` then `npm start` | Production server build (`.output/`)                  |
+```bash
+npm run dev
+```
 
-To make a real testnet transfer: start the app, copy the desk address shown on the Desk tab, request USDC on **Arc Testnet** from https://faucet.circle.com, wait for the balance to appear, tick the confirmation, and press **Sign and broadcast**. The pipeline shows each server stage as it happens and the receipt links to the public explorer.
+Open http://localhost:8080. On first run the desk generates two testnet keys in `.data/` (gitignored). Fund the desk address shown on screen with testnet USDC from https://faucet.circle.com (choose Arc Testnet), then send.
+
+| Command                                | What it does                                |
+| -------------------------------------- | ------------------------------------------- |
+| `npm run check`                        | Type check, lint and unit tests             |
+| `npm run build` then `npm start`       | Production build and server                 |
+| `npm run verify-evidence -- file.json` | Re-check a downloaded evidence file offline |
 
 ## How a transfer is checked
 
-Eight stages, in order. The key is not used until stage 6.
+Eight stages. The run stops at the first one that fails.
 
-1. **Notice** — the server must receive the no-value confirmation.
-2. **Policy screen** — own-wallet lock, empty calldata, per-transfer and hourly caps, static sanctions list.
-3. **Chain pin** — `eth_chainId` must be `5042002`.
-4. **Balance** — live read of the sender.
-5. **Simulate** — `eth_estimateGas` and a worst-case fee under a ceiling.
-6. **Sign and broadcast** — one EIP-1559 transfer. The hash is computed locally and must match what the node returns.
-7. **Inclusion** — first receipt, compared field by field with the signed intent.
-8. **Second source** — a different RPC operator, or the explorer plus an RPC, must return the same receipt. Only then is it called settled.
+| #   | Stage   | Who acts    | What happens                                                                                                                             |
+| --- | ------- | ----------- | ---------------------------------------------------------------------------------------------------------------------------------------- |
+| 1   | Confirm | You         | You confirm the testnet notice. Without it nothing proceeds.                                                                             |
+| 2   | Rules   | Desk server | Own wallets only, no calldata, under both caps, sanctions list clear. No network, no key.                                                |
+| 3   | Network | Operator    | `eth_chainId` must be `5042002`.                                                                                                         |
+| 4   | Balance | Arc chain   | The sender's live balance must cover the amount and the gas reserve.                                                                     |
+| 5   | Dry run | Operator    | `eth_estimateGas` rehearses the transfer; the worst-case fee must be under a ceiling.                                                    |
+| 6   | Sign    | Desk server | The key signs once. The signed bytes are sealed into the journal **before** any node sees them, then sent to all four operators at once. |
+| 7   | Block   | Arc chain   | An operator reports the block the transfer landed in.                                                                                    |
+| 8   | Proof   | Desk server | The desk pulls the whole block and recomputes the proof itself.                                                                          |
 
-A request id is never signed twice: a retry re-checks the existing hash. Sends are serialised, so two clicks cannot race.
+### The proof
+
+An operator can say anything, so the desk checks the claim from raw data (`src/lib/arcrail/proof.ts`, pure and unit-tested against a real Arc block):
+
+1. **Signature** — the raw bytes hash to the transaction hash and recover to the sender.
+2. **Matches what was signed** — sender, receiver, amount and chain id in the block equal the signed intent.
+3. **In the block** — the transactions root is rebuilt from every transaction in the block and must equal the header's.
+4. **Executed** — the receipts root is rebuilt from every receipt and must equal the header's, with this receipt's status `success`.
+5. **Block hash** — the header carrying both roots must hash to the block hash.
+6. **Independent operators** — at least two of the four operators must place the transfer in that exact block hash. Any operator naming a different block refuses settlement.
+7. **Final** — reported separately: whether the chain's `finalized` block is at or past this one.
+
+What is left to trust is only that the block hash is on the canonical chain; checks 6 and 7 are the evidence for that. Every settled transfer has an **evidence file** (`/api/evidence/<hash>`, or the button on screen) holding the raw block data. `npm run verify-evidence` re-runs checks 1 and 3 to 7 with no network.
 
 ## Security model
 
-- The server binds to `127.0.0.1`. It has no login. Do not expose it to a network or deploy it publicly as it stands: anyone who can reach it can move the desk's testnet balance between its two wallets (and nowhere else).
-- Every write request from another origin is refused (`Origin` and `Sec-Fetch-Site` are checked).
-- Request bodies are size-capped and type-checked. Error text is scrubbed of anything shaped like a key.
-- No analytics, no cookies, no personal information. The browser stores one flag in `sessionStorage` (the notice tick).
+- **One signer, narrow by construction.** `keystore.server.ts` is the only module that reads keys. Its signing function takes an amount, gas and nonce; the destination, chain id, calldata and tip are not parameters.
+- **Write-ahead journal.** Signed bytes are written to `.data/journal.jsonl` before broadcast. A retry, a dropped connection or a restart re-sends the same bytes. A request id is never signed twice. If the journal cannot be written, the bytes are discarded unsent.
+- **Sealed journal.** Each line carries the SHA-256 seal of the line before it. An edited, removed or reordered line is detected at start-up, and the desk refuses to sign until it is inspected. This makes tampering evident; it does not prevent it.
+- **Caps count in-flight transfers**, so a stuck send cannot be used to exceed the hourly cap.
+- **Same-origin only.** Every POST is refused unless it comes from the desk's own page. The desk binds to `127.0.0.1` in development. It has no login: do not expose it to a network.
+- Error text is scrubbed of 32-byte hex before it leaves the server. The API never returns a key.
 
 ## Keys
 
-Private keys stay on the server. If `ARC_DESK_KEY` and `ARC_RECEIVER_KEY` are both set in the server environment (32-byte hex, never a `VITE_` variable), those are used and nothing is written. Otherwise two keys are generated on first run and kept in `.data/arc-keys.json`, next to `.data/settlements.jsonl` (the append-only log of what this desk signed). `.data/` is gitignored; set `ARC_DATA_DIR` to move it. The file is written with mode `0600`; on Windows that mode has no effect, so rely on your user-profile permissions. If the disk is read-only, keys stay in process memory and a restart mints a new empty address. The API never returns them. A corrupt key file is not overwritten.
+| Setting                             | Effect                                                                                                               |
+| ----------------------------------- | -------------------------------------------------------------------------------------------------------------------- |
+| nothing                             | Two keys are generated in `.data/arc-keys.json`, readable by the server user only                                    |
+| `ARC_KEY_PASSPHRASE`                | The key file is encrypted at rest (scrypt + AES-256-GCM). An existing plain file is encrypted in place on next start |
+| `ARC_DESK_KEY` + `ARC_RECEIVER_KEY` | Keys come from the environment; nothing is written to disk                                                           |
+| `ARC_DATA_DIR`                      | Where keys, journal and evidence live. Default `./.data`                                                             |
 
-These are throwaway testnet keys. Never put a key that controls real value in this app.
+Use throwaway testnet keys only. Never a key that controls real value.
 
-## Checked against the network
+## Limits, stated plainly
 
-The four public testnet operators answer chain `5042002`. A transfer that was already on Arc is treated as real only when at least two of them, or an RPC and the public explorer, return the same receipt. The desk’s own wallets start empty. Until Circle’s faucet delivers testnet USDC, **Run the checks** stops at the balance step and does not invent a hash. After the desk address holds testnet USDC, **Sign and broadcast** submits one capped native transfer to the desk’s own receiver and waits for that second source before calling it settled. A third-party address is refused. A cross-origin request is refused. Mainnet chain `5042` is not configured.
+- The proof shows the transfer is in a block with a given hash and that several independent operators serve that block. It does not verify Arc's consensus signatures, so it is not a light client.
+- The sanctions list is a small static subset, not a screening feed.
+- No end-to-end test broadcasts a transaction in CI; the faucet needs a human.
 
 ## Law
 

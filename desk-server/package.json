@@ -1,6 +1,6 @@
 {
   "name": "arcrail-desk",
-  "version": "1.0.0",
+  "version": "2.0.0",
   "description": "Operator demonstration desk for capped native USDC transfers on Arc testnet (chain 5042002). Testnet only.",
   "private": true,
   "type": "module",
@@ -20,20 +20,16 @@
     "format": "prettier --write .",
     "format:check": "prettier --check .",
     "test": "node --test \"src/**/*.test.ts\"",
-    "test:live": "node --test \"src/**/*.live.ts\"",
-    "check": "npm run typecheck && npm run lint && npm test"
+    "check": "npm run typecheck && npm run lint && npm test",
+    "verify-evidence": "node scripts/verify-evidence.ts"
   },
   "dependencies": {
-    "@radix-ui/react-select": "^2.2.6",
-    "@radix-ui/react-slot": "^1.2.4",
     "@tanstack/react-router": "^1.170.0",
     "@tanstack/react-start": "^1.168.60",
-    "class-variance-authority": "^0.7.1",
     "clsx": "^2.1.1",
     "lucide-react": "^0.510.0",
     "react": "^19.2.0",
     "react-dom": "^19.2.0",
-    "sonner": "^2.0.7",
     "tailwind-merge": "^3.5.0",
     "viem": "^2.57.7"
   },

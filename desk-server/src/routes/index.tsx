@@ -1,4 +1,4 @@
 import { createFileRoute } from "@tanstack/react-router";
-import Home from "@/components/arcrail/home";
+import Desk from "@/desk/Desk";
 
-export const Route = createFileRoute("/")({ component: Home });
+export const Route = createFileRoute("/")({ component: Desk });

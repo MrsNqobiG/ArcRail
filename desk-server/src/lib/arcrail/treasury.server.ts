@@ -1,17 +1,20 @@
-import {
-  appendFileSync,
-  chmodSync,
-  mkdirSync,
-  readFileSync,
-  writeFileSync,
-  existsSync,
-} from "node:fs";
+/**
+ * The settlement engine. One transfer at a time, eight stages, each reported as it happens.
+ *
+ * Design rules:
+ *  - Write-ahead: the signed bytes are sealed into the journal before any node sees them.
+ *    A crash or a retry re-broadcasts the same bytes. A request is never signed twice.
+ *  - Fail closed: if the journal cannot be written or its seals are broken, nothing is signed.
+ *  - Trust nothing: "settled" means the desk recomputed the block's roots and hash itself,
+ *    and at least two independent operators place the transfer in that exact block.
+ */
+import { appendFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { randomBytes } from "node:crypto";
-import { join, resolve } from "node:path";
-import { createWalletClient, http, isAddress, keccak256, type Hex, type PublicClient } from "viem";
-import { generatePrivateKey, privateKeyToAccount } from "viem/accounts";
-import { ARC_EXPLORER, ARC_FAUCET, ARC_RPCS, arcTestnet } from "./arc-chain.ts";
-import { corroborate, collectWitnesses, healthyRpc } from "./rpc.ts";
+import { join } from "node:path";
+import { parseTransaction, type Hex, type PublicClient, type TransactionSerialized } from "viem";
+import { ARC_EXPLORER, ARC_FAUCET, ARC_WITNESS_RPCS } from "./arc-chain.ts";
+import { GENESIS, readChain, sealLine } from "./journal.ts";
+import { DATA_DIR, addresses, keyStore, signTransfer, type Wallet } from "./keystore.server.ts";
 import {
   ARC_TESTNET_CHAIN_ID,
   GAS_RESERVE_WEI,
@@ -25,19 +28,26 @@ import {
   reviewTransfer,
   sweepAmount,
 } from "./policy.ts";
-import { summariseWitnesses, sameReceipt, type ReceiptBody } from "./witness.ts";
-import { applyEvent } from "./engine.ts";
-import { db } from "./memory.ts";
+import { gatherEvidence } from "./proof.server.ts";
+import { verifyEvidence, type Check, type Evidence, type Verdict } from "./proof.ts";
+import { clientFor, healthyRpc } from "./rpc.ts";
 
-/** Server-only state. Defaults to `.data/` under the process root (gitignored). Override with ARC_DATA_DIR. */
-const DATA_DIR = resolve(process.env.ARC_DATA_DIR?.trim() || join(process.cwd(), ".data"));
-const KEY_FILE = join(DATA_DIR, "arc-keys.json");
-const LOG_FILE = join(DATA_DIR, "settlements.jsonl");
+const JOURNAL = join(DATA_DIR, "journal.jsonl");
+const EVIDENCE_DIR = join(DATA_DIR, "evidence");
 const FEE_FLOOR = 20_000_000_000n;
 const FEE_CEILING = 20_000_000_000_000n;
 
-export type RailStage =
-  "notice" | "screen" | "pin" | "funds" | "simulate" | "broadcast" | "include" | "corroborate";
+export const STAGES = [
+  "notice",
+  "policy",
+  "chain",
+  "balance",
+  "simulate",
+  "sign",
+  "block",
+  "proof",
+] as const;
+export type RailStage = (typeof STAGES)[number];
 
 export interface TraceStep {
   at: string;
@@ -49,381 +59,34 @@ export interface TraceStep {
   facts?: Record<string, string>;
 }
 
-/** The title is written by this file. The stage is what the desk draws, so the screen cannot invent a step. */
-export function inferStage(title: string): RailStage {
-  const t = title.toLowerCase();
-  if (t.includes("notice")) return "notice";
-  if (t.includes("chain") || t === "rpc" || t.includes("mainnet")) return "pin";
-  if (
-    t.includes("balance") ||
-    t.includes("insufficient") ||
-    t.includes("nothing_to_sweep") ||
-    t.includes("fund")
-  ) {
-    return "funds";
-  }
-  if (t.includes("simul") || t.includes("fee")) return "simulate";
-  if (t.includes("signing") || t.includes("broadcast") || t.includes("in flight") || t === "replay")
-    return "broadcast";
-  if (t.includes("receipt") || t.includes("revert") || t.includes("mismatch")) return "include";
-  if (
-    t.includes("second") ||
-    t.includes("explorer") ||
-    t.includes("provider") ||
-    t.includes("corrobor") ||
-    t.includes("ledger") ||
-    t.includes("already") ||
-    t.includes("source") ||
-    t.includes("recheck")
-  ) {
-    return "corroborate";
-  }
-  return "screen";
-}
-
 export interface SettlementRecord {
   id: string;
   at: string;
+  wallet: Wallet;
   from: string;
   to: string;
   amount: string;
   amountWei: string;
-  txHash: string;
+  txHash: Hex;
+  /** The signed bytes. Public once broadcast; kept so a retry never needs the key again. */
+  raw: Hex;
+  status: "signed" | "pending" | "success" | "reverted" | "dropped";
   blockNumber: string | null;
-  status: "success" | "reverted" | "pending" | "dropped";
+  blockHash: string | null;
   gasUsed: string | null;
   gasUsdc: string | null;
-  paymentId: string | null;
-  attached: boolean;
   explorerUrl: string;
-  providers: string[];
-  corroborated: boolean;
-}
-
-interface Keys {
-  desk: Hex;
-  receiver: Hex;
-}
-
-const spends: { at: number; wei: bigint }[] = [];
-const byRequest = new Map<string, SettlementRecord>();
-const byPayment = new Map<string, SettlementRecord>();
-let sendLock: Promise<unknown> = Promise.resolve();
-let memoryKeys: Keys | null = null;
-let keyStore: "disk" | "memory" | "env" = "memory";
-/** One send holds the lock, so a single reporter cannot cross transfers. */
-let liveReporter: ((step: TraceStep) => void) | null = null;
-let liveJobId: string | null = null;
-
-export interface LiveJob {
-  id: string;
-  steps: TraceStep[];
-  result?: SendResult;
-  updated: number;
-}
-
-const jobs = new Map<string, LiveJob>();
-
-export function readJob(id: string): LiveJob | null {
-  const job = jobs.get(id.slice(0, 80));
-  if (!job) return null;
-  return { id: job.id, steps: job.steps.slice(), result: job.result, updated: job.updated };
-}
-
-function touchJob(id: string, step?: TraceStep, result?: SendResult) {
-  const key = id.slice(0, 80);
-  let job = jobs.get(key);
-  if (!job) {
-    job = { id: key, steps: [], updated: Date.now() };
-    jobs.set(key, job);
-  }
-  if (step) job.steps.push(step);
-  if (result) job.result = result;
-  job.updated = Date.now();
-  if (jobs.size > 48) {
-    const oldest = [...jobs.values()].sort((a, b) => a.updated - b.updated)[0];
-    if (oldest && oldest.id !== key) jobs.delete(oldest.id);
-  }
-}
-
-function lock<T>(fn: () => Promise<T>): Promise<T> {
-  const run = sendLock.then(fn, fn);
-  sendLock = run.then(
-    () => undefined,
-    () => undefined,
-  );
-  return run;
-}
-
-function isPriv(value: unknown): value is Hex {
-  return typeof value === "string" && /^0x[0-9a-fA-F]{64}$/.test(value);
-}
-
-/** Exception text can echo a key. A hash we choose to publish is written by us, not taken from here. */
-function publicError(e: unknown, fallback = "failed"): string {
-  const msg = e instanceof Error ? e.message : fallback;
-  return msg.replace(/0x[0-9a-fA-F]{64}\b/g, "0x[redacted]").slice(0, 400);
-}
-
-function loadKeys(): Keys {
-  if (memoryKeys) return memoryKeys;
-  const envDesk = process.env.ARC_DESK_KEY;
-  const envRecv = process.env.ARC_RECEIVER_KEY;
-  if (envDesk || envRecv) {
-    if (!isPriv(envDesk) || !isPriv(envRecv)) {
-      throw new Error(
-        "Server key configuration is incomplete. Nothing was signed and no new key was written.",
-      );
-    }
-    memoryKeys = { desk: envDesk, receiver: envRecv };
-    keyStore = "env";
-    return memoryKeys;
-  }
-  try {
-    mkdirSync(DATA_DIR, { recursive: true });
-    if (existsSync(KEY_FILE)) {
-      const parsed = JSON.parse(readFileSync(KEY_FILE, "utf8")) as Keys;
-      if (!isPriv(parsed.desk) || !isPriv(parsed.receiver)) {
-        throw new Error("The key file is present but unreadable. It was not overwritten.");
-      }
-      try {
-        chmodSync(KEY_FILE, 0o600);
-      } catch {
-        /* the mode is already as tight as the volume allows */
-      }
-      memoryKeys = { desk: parsed.desk, receiver: parsed.receiver };
-      keyStore = "disk";
-      return memoryKeys;
-    }
-    const fresh: Keys = { desk: generatePrivateKey(), receiver: generatePrivateKey() };
-    writeFileSync(KEY_FILE, JSON.stringify(fresh), { mode: 0o600 });
-    try {
-      chmodSync(KEY_FILE, 0o600);
-    } catch {
-      /* ignore */
-    }
-    memoryKeys = fresh;
-    keyStore = "disk";
-    return fresh;
-  } catch (e) {
-    if (e instanceof Error && e.message.startsWith("The key file")) throw e;
-    memoryKeys = { desk: generatePrivateKey(), receiver: generatePrivateKey() };
-    keyStore = "memory";
-    return memoryKeys;
-  }
-}
-
-function accounts() {
-  const keys = loadKeys();
-  return {
-    desk: privateKeyToAccount(keys.desk),
-    receiver: privateKeyToAccount(keys.receiver),
-  };
-}
-
-function readLog(): SettlementRecord[] {
-  if (!existsSync(LOG_FILE)) return [];
-  const out: SettlementRecord[] = [];
-  try {
-    for (const line of readFileSync(LOG_FILE, "utf8").split("\n")) {
-      if (!line.trim()) continue;
-      try {
-        out.push(JSON.parse(line) as SettlementRecord);
-      } catch {
-        /* torn line */
-      }
-    }
-  } catch {
-    return [];
-  }
-  return out;
-}
-
-function hourSpent(): bigint {
-  const cut = Date.now() - 60 * 60 * 1000;
-  const seen = new Set<string>();
-  let logged = 0n;
-  for (const r of readLog()) {
-    if (r.status !== "success" || !r.txHash || seen.has(r.txHash)) continue;
-    seen.add(r.txHash);
-    if (Number.isNaN(Date.parse(r.at)) || Date.parse(r.at) < cut) continue;
-    try {
-      logged += BigInt(r.amountWei || "0");
-    } catch {
-      /* a torn line is not spend */
-    }
-  }
-  const mem = spends.filter((s) => s.at >= cut).reduce((a, s) => a + s.wei, 0n);
-  return logged > mem ? logged : mem;
-}
-
-function remember(
-  rec: SettlementRecord,
-  wei: bigint,
-  requestId?: string,
-  paymentId?: string | null,
-) {
-  if (rec.status === "success" && wei > 0n) spends.push({ at: Date.now(), wei });
-  if (requestId) byRequest.set(requestId, rec);
-  if (paymentId) byPayment.set(paymentId, rec);
-  try {
-    mkdirSync(DATA_DIR, { recursive: true });
-    appendFileSync(LOG_FILE, `${JSON.stringify(rec)}\n`);
-  } catch {
-    /* read-only filesystem: the in-memory log still serves this process */
-  }
-}
-
-function loadLog() {
-  for (const rec of readLog()) {
-    if (rec.id) byRequest.set(rec.id, rec);
-    if (rec.paymentId) byPayment.set(rec.paymentId, rec);
-  }
-}
-loadLog();
-
-function findInFlight(from: string, to: string, amountWei: bigint): SettlementRecord | undefined {
-  const want = amountWei.toString();
-  const latest = new Map<string, SettlementRecord>();
-  for (const rec of [...byRequest.values(), ...readLog()]) {
-    if (!rec.txHash) continue;
-    const prev = latest.get(rec.txHash);
-    if (!prev || Date.parse(rec.at) >= Date.parse(prev.at)) latest.set(rec.txHash, rec);
-  }
-  let best: SettlementRecord | undefined;
-  for (const rec of latest.values()) {
-    if (rec.status === "reverted" || rec.status === "dropped") continue;
-    if (rec.from.toLowerCase() !== from.toLowerCase()) continue;
-    if (rec.to.toLowerCase() !== to.toLowerCase()) continue;
-    if (rec.amountWei !== want) continue;
-    if (!best || Date.parse(rec.at) > Date.parse(best.at)) best = rec;
-  }
-  return best;
-}
-
-function step(
-  trace: TraceStep[],
-  level: TraceStep["level"],
-  title: string,
-  detail: string,
-  stage?: RailStage,
-  facts?: Record<string, string>,
-) {
-  const row: TraceStep = {
-    at: new Date().toISOString(),
-    level,
-    stage: stage ?? inferStage(title),
-    title,
-    detail,
-    ...(facts ? { facts } : {}),
-  };
-  trace.push(row);
-  if (liveJobId) touchJob(liveJobId, row);
-  try {
-    liveReporter?.(row);
-  } catch {
-    /* the browser can disconnect; the transfer still finishes */
-  }
-}
-
-async function head(client: PublicClient) {
-  const [chainId, block] = await Promise.all([
-    client.getChainId(),
-    client.getBlock({ blockTag: "latest" }),
-  ]);
-  return {
-    chainId,
-    chainIdOk: chainId === ARC_TESTNET_CHAIN_ID,
-    blockNumber: block.number.toString(),
-    blockHash: block.hash,
-    ageSeconds: Math.max(0, Math.floor(Date.now() / 1000) - Number(block.timestamp)),
-    txCount: block.transactions.length,
-    baseFeeGwei: block.baseFeePerGas ? (Number(block.baseFeePerGas) / 1e9).toFixed(3) : null,
-  };
-}
-
-let statusCache: { at: number; value: Awaited<ReturnType<typeof loadStatus>> } | null = null;
-
-export async function treasuryStatus(fresh = false) {
-  if (!fresh && statusCache && Date.now() - statusCache.at < 4_000) return statusCache.value;
-  const value = await loadStatus();
-  statusCache = { at: Date.now(), value };
-  return value;
-}
-
-async function loadStatus() {
-  const { desk, receiver } = accounts();
-  let chain: Awaited<ReturnType<typeof head>> | null = null;
-  let rpc: string = ARC_RPCS[0];
-  let error: string | undefined;
-  let deskBal = 0n;
-  let recvBal = 0n;
-  try {
-    const healthy = await healthyRpc();
-    rpc = healthy.url;
-    chain = await head(healthy.client);
-    if (!chain.chainIdOk)
-      throw new Error(`RPC reported chain ${chain.chainId}, not ${ARC_TESTNET_CHAIN_ID}`);
-    [deskBal, recvBal] = await Promise.all([
-      healthy.client.getBalance({ address: desk.address }),
-      healthy.client.getBalance({ address: receiver.address }),
-    ]);
-  } catch (e) {
-    error = publicError(e, "rpc failed");
-  }
-  const byHash = new Map<string, SettlementRecord>();
-  for (const rec of readLog()) if (rec.txHash) byHash.set(rec.txHash, rec);
-  const recent = [...byHash.values()]
-    .sort((a, b) => Date.parse(b.at) - Date.parse(a.at))
-    .slice(0, 12);
-  return {
-    mode: "testnet-broadcast" as const,
-    mainnet: "disabled" as const,
-    network: "Arc Testnet",
-    rpc,
-    explorer: ARC_EXPLORER,
-    faucet: ARC_FAUCET,
-    legal: LEGAL_NOTICE,
-    legalPoints: LEGAL_POINTS,
-    sanctionsAsOf: SANCTIONS_AS_OF,
-    keyStore,
-    chain,
-    error,
-    caps: {
-      perTx: formatUsdc(MAX_TRANSFER_WEI),
-      perHour: formatUsdc(HOUR_CAP_WEI),
-      gasReserve: formatUsdc(GAS_RESERVE_WEI),
-      spentThisHour: formatUsdc(hourSpent()),
-    },
-    desk: {
-      address: desk.address,
-      balance: formatUsdc(deskBal),
-      balanceWei: deskBal.toString(),
-      funded: deskBal > GAS_RESERVE_WEI,
-    },
-    receiver: {
-      address: receiver.address,
-      balance: formatUsdc(recvBal),
-      balanceWei: recvBal.toString(),
-    },
-    settlements: recent,
-    rules: [
-      "EIP-1559 type-2 only. Chain id 5042002 is baked into the signature. Chain 5042 is refused.",
-      "Empty calldata. Native USDC value transfer. No contract call.",
-      "Destination is only the desk’s other wallet. A third-party address is refused.",
-      "Cap 1 USDC per transfer, 5 USDC per hour, 0.002 USDC held back for gas.",
-      "A second operator, or the public explorer together with an RPC, must return the same receipt before the ledger is told the payment settled.",
-      "Private keys stay on this server. The API never returns them.",
-    ],
-  };
+  /** Locally proven and placed in the same block by two or more operators. */
+  proven: boolean;
+  final: boolean;
+  operators: string[];
+  checks: Check[];
 }
 
 export interface SendInput {
-  to?: string;
   amount?: string;
-  paymentId?: string | null;
   requestId?: string;
-  from?: "desk" | "receiver";
+  from?: Wallet;
   /** Operator confirmed the testnet notice. Required before any signature. */
   ack?: boolean;
 }
@@ -437,939 +100,618 @@ export interface SendResult {
   replay?: boolean;
 }
 
-export interface PreviewResult {
-  ok: boolean;
-  code?: string;
-  detail: string;
-  wouldSign: false;
-  balance?: string;
+type Emit = (
+  level: TraceStep["level"],
+  stage: RailStage,
+  title: string,
+  detail: string,
+  facts?: Record<string, string>,
+) => void;
+
+/** Exception text can echo a key. A hash we choose to publish is written by us, not taken from here. */
+function publicError(e: unknown, fallback = "failed"): string {
+  const msg = e instanceof Error ? e.message : fallback;
+  return msg.replace(/0x[0-9a-fA-F]{64}\b/g, "0x[redacted]").slice(0, 300);
 }
 
-/** Read-only. Never signs, never broadcasts. */
-export async function previewSend(input: SendInput): Promise<PreviewResult> {
-  const { desk, receiver } = accounts();
-  const source = input.from === "receiver" ? receiver : desk;
-  const peer = source === desk ? receiver.address : desk.address;
-  const dest = (input.to ?? peer).trim();
-  let amountWei: bigint;
-  try {
-    amountWei = parseUsdc(input.amount ?? "0.01");
-  } catch (e) {
-    return {
-      ok: false,
-      wouldSign: false,
-      code: "AMOUNT_NOT_REPRESENTABLE",
-      detail: publicError(e, "bad amount"),
-    };
+const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+
+/* ── journal ─────────────────────────────────────────────────────────────── */
+
+let head = GENESIS;
+let intact = true;
+let entries = 0;
+/** Latest record per request id, in journal order. */
+const records = new Map<string, SettlementRecord>();
+
+function loadJournal() {
+  if (!existsSync(JOURNAL)) return;
+  const chain = readChain<SettlementRecord>(readFileSync(JOURNAL, "utf8"));
+  head = chain.head;
+  intact = chain.intact;
+  entries = chain.bodies.length;
+  for (const rec of chain.bodies) records.set(rec.id, rec);
+}
+loadJournal();
+
+/** Throws when the line cannot be written. Callers before a signature must let it throw. */
+function seal(rec: SettlementRecord) {
+  if (!intact) throw new Error("The journal's seals are broken. Nothing new is recorded.");
+  mkdirSync(DATA_DIR, { recursive: true });
+  const line = sealLine(head, rec);
+  appendFileSync(JOURNAL, `${line}\n`);
+  head = (JSON.parse(line) as { seal: string }).seal;
+  entries++;
+  records.set(rec.id, rec);
+  statusCache = null;
+}
+
+/** In-flight transfers count against the cap, so a stuck send cannot be used to exceed it. */
+function hourSpent(): bigint {
+  const cut = Date.now() - 60 * 60 * 1000;
+  let total = 0n;
+  for (const r of records.values()) {
+    if (r.status === "reverted" || r.status === "dropped") continue;
+    if (Date.parse(r.at) < cut) continue;
+    total += BigInt(r.amountWei);
   }
-  let balance = 0n;
+  return total;
+}
+
+/* ── live jobs: what the screen polls if its stream drops ────────────────── */
+
+export interface LiveJob {
+  id: string;
+  steps: TraceStep[];
+  result?: SendResult;
+  updated: number;
+}
+const jobs = new Map<string, LiveJob>();
+
+export function readJob(id: string): LiveJob | null {
+  return jobs.get(id.slice(0, 80)) ?? null;
+}
+
+function job(id: string): LiveJob {
+  let j = jobs.get(id);
+  if (!j) {
+    j = { id, steps: [], updated: Date.now() };
+    jobs.set(id, j);
+    if (jobs.size > 48) jobs.delete(jobs.keys().next().value!);
+  }
+  j.updated = Date.now();
+  return j;
+}
+
+let queue: Promise<unknown> = Promise.resolve();
+function serial<T>(fn: () => Promise<T>): Promise<T> {
+  const run = queue.then(fn, fn);
+  queue = run.catch(() => undefined);
+  return run;
+}
+
+/* ── status ──────────────────────────────────────────────────────────────── */
+
+const publicRecord = ({ raw: _raw, ...rest }: SettlementRecord) => rest;
+
+async function loadStatus() {
+  const own = addresses();
+  let error: string | undefined;
+  let chain: {
+    blockNumber: string;
+    ageSeconds: number;
+    baseFeeGwei: string | null;
+    finalized: string | null;
+  } | null = null;
+  let deskBal = 0n;
+  let recvBal = 0n;
   try {
-    const healthy = await healthyRpc();
-    const chainId = await healthy.client.getChainId();
+    const { client } = await healthyRpc();
+    const [chainId, block, finalized, d, r] = await Promise.all([
+      client.getChainId(),
+      client.getBlock({ blockTag: "latest" }),
+      client.getBlock({ blockTag: "finalized" }).catch(() => null),
+      client.getBalance({ address: own.desk }),
+      client.getBalance({ address: own.receiver }),
+    ]);
     if (chainId !== ARC_TESTNET_CHAIN_ID) {
-      return {
-        ok: false,
-        wouldSign: false,
-        code: "CHAIN_PIN",
-        detail: `RPC reported chain ${chainId}. Only ${ARC_TESTNET_CHAIN_ID} can be signed. Nothing was signed.`,
-      };
+      throw new Error(`RPC reported chain ${chainId}, not ${ARC_TESTNET_CHAIN_ID}`);
     }
-    balance = await healthy.client.getBalance({ address: source.address });
+    chain = {
+      blockNumber: block.number.toString(),
+      ageSeconds: Math.max(0, Math.floor(Date.now() / 1000) - Number(block.timestamp)),
+      baseFeeGwei: block.baseFeePerGas ? (Number(block.baseFeePerGas) / 1e9).toFixed(3) : null,
+      finalized: finalized ? finalized.number.toString() : null,
+    };
+    deskBal = d;
+    recvBal = r;
   } catch (e) {
-    return {
-      ok: false,
-      wouldSign: false,
-      code: "RPC",
-      detail: publicError(e, "rpc failed"),
-    };
-  }
-  const review = reviewTransfer({
-    chainId: ARC_TESTNET_CHAIN_ID,
-    from: source.address,
-    to: dest,
-    amountWei,
-    balanceWei: balance,
-    data: "0x",
-    spentThisHourWei: hourSpent(),
-    allowedPeers: [peer],
-  });
-  if (!review.ok) {
-    return {
-      ok: false,
-      wouldSign: false,
-      code: review.code,
-      detail: review.detail,
-      balance: formatUsdc(balance),
-    };
+    error = publicError(e, "rpc failed");
   }
   return {
-    ok: true,
-    wouldSign: false,
-    balance: formatUsdc(balance),
-    detail: `${formatUsdc(amountWei)} testnet USDC can be signed from this balance of ${formatUsdc(balance)}. Nothing has been signed yet.`,
+    network: "Arc Testnet",
+    chainId: ARC_TESTNET_CHAIN_ID,
+    explorer: ARC_EXPLORER,
+    faucet: ARC_FAUCET,
+    legal: LEGAL_NOTICE,
+    legalPoints: LEGAL_POINTS,
+    sanctionsAsOf: SANCTIONS_AS_OF,
+    keyStore: keyStore(),
+    journal: { entries, intact, head },
+    chain,
+    error,
+    caps: {
+      perTx: formatUsdc(MAX_TRANSFER_WEI),
+      perHour: formatUsdc(HOUR_CAP_WEI),
+      gasReserve: formatUsdc(GAS_RESERVE_WEI),
+      spentThisHour: formatUsdc(hourSpent()),
+    },
+    desk: { address: own.desk, balance: formatUsdc(deskBal), funded: deskBal > GAS_RESERVE_WEI },
+    receiver: { address: own.receiver, balance: formatUsdc(recvBal) },
+    settlements: [...records.values()]
+      .sort((a, b) => Date.parse(b.at) - Date.parse(a.at))
+      .slice(0, 12)
+      .map(publicRecord),
   };
 }
+
+export type TreasuryStatus = Awaited<ReturnType<typeof loadStatus>>;
+let statusCache: { at: number; value: TreasuryStatus } | null = null;
+
+export async function treasuryStatus(fresh = false): Promise<TreasuryStatus> {
+  if (!fresh && statusCache && Date.now() - statusCache.at < 4_000) return statusCache.value;
+  const value = await loadStatus();
+  statusCache = { at: Date.now(), value };
+  return value;
+}
+
+/* ── evidence ────────────────────────────────────────────────────────────── */
+
+const isHash = (v: string): v is Hex => /^0x[0-9a-fA-F]{64}$/.test(v);
+
+function saveEvidence(ev: Evidence) {
+  try {
+    mkdirSync(EVIDENCE_DIR, { recursive: true });
+    writeFileSync(join(EVIDENCE_DIR, `${ev.txHash.toLowerCase()}.json`), JSON.stringify(ev));
+  } catch {
+    /* evidence can always be gathered again from the chain */
+  }
+}
+
+/** The evidence file for a hash: the one saved at settlement, or a fresh one from the chain. */
+export async function evidenceFor(hash: string): Promise<Evidence | null> {
+  if (!isHash(hash)) return null;
+  const file = join(EVIDENCE_DIR, `${hash.toLowerCase()}.json`);
+  if (existsSync(file)) return JSON.parse(readFileSync(file, "utf8")) as Evidence;
+  return gatherEvidence(hash);
+}
+
+/** Verify any transaction on Arc testnet, ours or not, from scratch. */
+export async function verifyHash(hash: string) {
+  if (!isHash(hash)) return { found: false as const, error: "Not a transaction hash." };
+  const ev = await gatherEvidence(hash);
+  if (!ev) return { found: false as const, error: "No operator has a receipt for this hash." };
+  const ours = [...records.values()].find((r) => r.txHash.toLowerCase() === hash.toLowerCase());
+  const verdict = await verifyEvidence(
+    ev,
+    ours
+      ? { from: ours.from, to: ours.to, valueWei: ours.amountWei, chainId: ARC_TESTNET_CHAIN_ID }
+      : undefined,
+  );
+  return {
+    found: true as const,
+    ours: !!ours,
+    txHash: hash,
+    amount: formatUsdc(BigInt(verdict.valueWei)),
+    explorerUrl: `${ARC_EXPLORER}/tx/${hash}`,
+    blockTransactions: ev.blockTransactions.length,
+    operators: ev.attestations,
+    verdict,
+  };
+}
+
+/* ── the run ─────────────────────────────────────────────────────────────── */
 
 export function sendTestnet(
   input: SendInput,
   onStep?: (step: TraceStep) => void,
 ): Promise<SendResult> {
-  return lock(async () => {
-    liveReporter = onStep ?? null;
-    liveJobId = input.requestId?.slice(0, 80) || null;
-    if (liveJobId) touchJob(liveJobId);
+  const requestId = (input.requestId || randomBytes(8).toString("hex")).slice(0, 80);
+  const live = job(requestId);
+  return serial(async () => {
+    const trace: TraceStep[] = [];
+    const emit: Emit = (level, stage, title, detail, facts) => {
+      const row: TraceStep = { at: new Date().toISOString(), level, stage, title, detail };
+      if (facts) row.facts = facts;
+      trace.push(row);
+      live.steps.push(row);
+      live.updated = Date.now();
+      try {
+        onStep?.(row);
+      } catch {
+        /* the browser can disconnect; the transfer still finishes */
+      }
+    };
+    let result: SendResult;
     try {
-      const result = await sendInner(input);
-      if (liveJobId) touchJob(liveJobId, undefined, result);
-      return result;
-    } finally {
-      liveReporter = null;
-      liveJobId = null;
+      result = { ...(await run({ ...input, requestId }, emit)), trace };
+    } catch (e) {
+      const detail = publicError(e);
+      emit("fail", trace.at(-1)?.stage ?? "notice", "Stopped", detail);
+      result = { ok: false, code: "INTERNAL", error: detail, trace };
     }
+    live.result = result;
+    return result;
   });
 }
 
-async function sendInner(input: SendInput): Promise<SendResult> {
-  const trace: TraceStep[] = [];
+type Outcome = Omit<SendResult, "trace">;
+
+async function run(input: SendInput & { requestId: string }, emit: Emit): Promise<Outcome> {
+  const stop = (stage: RailStage, code: string, detail: string): Outcome => {
+    emit("fail", stage, code, detail);
+    return { ok: false, code, error: detail };
+  };
+
+  // 1 · notice
   if (input.ack !== true) {
-    step(
-      trace,
-      "fail",
-      "Notice",
-      "The testnet notice was not confirmed. Nothing was signed.",
+    return stop(
       "notice",
+      "ACK_REQUIRED",
+      "The testnet notice was not confirmed. Nothing was signed.",
     );
-    return {
-      ok: false,
-      code: "ACK_REQUIRED",
-      error: "Confirm the testnet notice before a signature is created.",
-      trace,
-    };
   }
-  step(
-    trace,
-    "ok",
-    "Notice",
-    "Testnet notice confirmed. These tokens are not money, not legal tender, and not an NPS Act payment. The key is still unused.",
-    "notice",
-    { chainId: String(ARC_TESTNET_CHAIN_ID) },
-  );
-  const requestId = input.requestId?.slice(0, 80) || randomBytes(8).toString("hex");
-  const prior = byRequest.get(requestId);
-  if (prior?.txHash && prior.status !== "reverted" && prior.status !== "dropped") {
-    if (prior.status === "success" && prior.corroborated) {
-      step(trace, "ok", "Replay", "Same request id. No second transaction.");
-      return { ok: true, replay: true, trace, settlement: prior };
+  emit("ok", "notice", "Notice confirmed", "Valueless testnet tokens. The key is still unused.");
+
+  // A request id that already has signed bytes never reaches the signer again.
+  const prior = records.get(input.requestId);
+  if (prior) {
+    if (prior.status === "success" && prior.proven) {
+      emit("ok", "proof", "Replay", "Same request id. Already settled. No second transaction.");
+      return { ok: true, replay: true, settlement: prior };
     }
-    return reconfirm(prior, trace);
-  }
-  if (prior?.status === "reverted") {
-    step(
-      trace,
-      "fail",
-      "Reverted",
-      "This request id already reverted on chain. No second transaction.",
+    if (prior.status === "reverted" || prior.status === "dropped") {
+      return {
+        ...stop(
+          "block",
+          prior.status.toUpperCase(),
+          `This request already ended as ${prior.status}.`,
+        ),
+        settlement: prior,
+        replay: true,
+      };
+    }
+    emit(
+      "info",
+      "sign",
+      "Resuming",
+      `Bytes for ${prior.txHash} are already signed. No new signature.`,
+      {
+        hash: prior.txHash,
+      },
     );
-    return {
-      ok: false,
-      code: "REVERTED",
-      error: "Transaction reverted",
-      trace,
-      settlement: prior,
-      replay: true,
-    };
-  }
-  if (input.paymentId) {
-    const existing = byPayment.get(input.paymentId);
-    if (existing && existing.status !== "dropped") {
-      if (existing.status === "reverted") {
-        step(
-          trace,
-          "fail",
-          "Reverted",
-          `Payment ${input.paymentId} already reverted at ${existing.txHash}. No second transaction.`,
-        );
-        return {
-          ok: false,
-          code: "REVERTED",
-          error: "Transaction reverted",
-          trace,
-          settlement: existing,
-          replay: true,
-        };
-      }
-      if (existing.status === "success" && existing.corroborated) {
-        step(
-          trace,
-          "ok",
-          "Already settled",
-          `Payment ${input.paymentId} already has ${existing.txHash}.`,
-        );
-        return { ok: true, replay: true, trace, settlement: existing };
-      }
-      return reconfirm(existing, trace);
-    }
+    return { ...(await settle(prior, emit)), replay: true };
   }
 
-  const { desk, receiver } = accounts();
-  const source = input.from === "receiver" ? receiver : desk;
-  const peer = source === desk ? receiver.address : desk.address;
-  const dest = (input.to ?? peer).trim();
-  step(
-    trace,
-    "info",
-    "Intent",
-    `${source === desk ? "Desk" : "Receiver"} → ${dest} · ${input.amount ?? "0.01"} testnet USDC · chain ${ARC_TESTNET_CHAIN_ID}`,
-    "screen",
-    {
-      from: source.address,
-      to: dest,
-      amount: input.amount ?? "0.01",
-      chainId: String(ARC_TESTNET_CHAIN_ID),
-    },
-  );
-
+  // 2 · policy (no network, no key)
+  const own = addresses();
+  const wallet: Wallet = input.from === "receiver" ? "receiver" : "desk";
+  const from = own[wallet];
+  const to = wallet === "desk" ? own.receiver : own.desk;
   let amountWei: bigint;
   try {
     amountWei = parseUsdc(input.amount ?? "0.01");
   } catch (e) {
-    const detail = publicError(e, "bad amount");
-    step(trace, "fail", "Amount refused", detail);
-    return { ok: false, code: "AMOUNT_NOT_REPRESENTABLE", error: detail, trace };
+    return stop("policy", "AMOUNT_NOT_REPRESENTABLE", publicError(e, "bad amount"));
   }
-
-  if (input.paymentId) {
-    const linked = await db.payment.findUnique({ where: { id: input.paymentId } });
-    if (!linked) {
-      step(trace, "fail", "Payment", `No payment ${input.paymentId}. Nothing was signed.`);
-      return {
-        ok: false,
-        code: "PAYMENT_NOT_FOUND",
-        error: "Payment id is not in this desk.",
-        trace,
-      };
-    }
-    const principal = BigInt(linked.amountMinor) * 10n ** 12n;
-    if (principal !== amountWei) {
-      const detail = `Payment ${input.paymentId} is ${formatUsdc(principal)} USDC. The transfer is ${formatUsdc(amountWei)}. They must match, or leave the payment id empty.`;
-      step(trace, "fail", "Amount mismatch", detail);
-      return { ok: false, code: "AMOUNT_MISMATCH", error: detail, trace };
-    }
-    if (linked.stage !== "APPROVED") {
-      const detail = `Payment is ${String(linked.stage)}, not APPROVED. Approve it first, or send without a payment id. Nothing was signed.`;
-      step(trace, "fail", "Not approved", detail);
-      return { ok: false, code: "PAYMENT_NOT_APPROVED", error: detail, trace };
-    }
+  if (!intact) {
+    return stop(
+      "policy",
+      "JOURNAL_BROKEN",
+      "The journal's seals are broken. Nothing is signed until it is inspected.",
+    );
   }
-
-  const screened = reviewTransfer({
+  const policy = {
     chainId: ARC_TESTNET_CHAIN_ID,
-    from: source.address,
-    to: dest,
+    from,
+    to,
     amountWei,
-    balanceWei: amountWei + GAS_RESERVE_WEI,
-    data: "0x",
+    data: "0x" as const,
     spentThisHourWei: hourSpent(),
-    allowedPeers: [peer],
-  });
-  if (!screened.ok) {
-    step(trace, "fail", screened.code, screened.detail);
-    return { ok: false, code: screened.code, error: screened.detail, trace };
-  }
-  step(
-    trace,
+    allowedPeers: [to],
+  };
+  const screened = reviewTransfer({ ...policy, balanceWei: amountWei + GAS_RESERVE_WEI });
+  if (!screened.ok) return stop("policy", screened.code, screened.detail);
+  emit(
     "ok",
-    "Policy",
-    "Own wallets only. Empty calldata. Under the caps. Static sanctions screen clear. Still unsigned.",
+    "policy",
+    "Policy passed",
+    "Own wallets only. No calldata. Under both caps. Sanctions screen clear.",
+    { from, to, amount: formatUsdc(amountWei) },
   );
 
-  let balance: bigint;
-  let primaryUrl: string;
+  // 3 · chain   4 · balance
   let client: PublicClient;
+  let rpc: string;
+  let balance: bigint;
   try {
-    const healthy = await healthyRpc();
-    primaryUrl = healthy.url;
-    client = healthy.client;
+    ({ client, url: rpc } = await healthyRpc());
     const chainId = await client.getChainId();
-    step(
-      trace,
-      chainId === ARC_TESTNET_CHAIN_ID ? "ok" : "fail",
-      "Chain pin",
-      `${primaryUrl} returned eth_chainId ${chainId}. Required ${ARC_TESTNET_CHAIN_ID}. Mainnet is not contacted.`,
-      "pin",
-      { chainId: String(chainId), rpc: primaryUrl },
-    );
     if (chainId !== ARC_TESTNET_CHAIN_ID) {
-      return { ok: false, code: "CHAIN_PIN", error: `RPC chain is ${chainId}`, trace };
+      return stop(
+        "chain",
+        "CHAIN_PIN",
+        `The operator reported chain ${chainId}. Only ${ARC_TESTNET_CHAIN_ID} can be signed.`,
+      );
     }
-    balance = await client.getBalance({ address: source.address });
-    step(
-      trace,
+    emit(
       "ok",
-      "Balance",
-      `${source.address} holds ${formatUsdc(balance)} testnet USDC`,
-      "funds",
+      "chain",
+      "Chain pinned",
+      `The operator answered chain ${chainId}. Mainnet is never contacted.`,
       {
-        balance: formatUsdc(balance),
-        from: source.address,
+        chainId: String(chainId),
+        rpc,
       },
     );
+    balance = await client.getBalance({ address: from });
   } catch (e) {
-    const detail = publicError(e, "rpc failed");
-    step(trace, "fail", "RPC", detail);
-    return { ok: false, code: "RPC", error: detail, trace };
+    return stop("chain", "RPC", publicError(e, "rpc failed"));
   }
-
-  if (!isAddress(dest)) {
-    step(trace, "fail", "Destination", "Not an EVM address.");
-    return { ok: false, code: "INVALID_DESTINATION", error: "Not an EVM address.", trace };
-  }
-
-  const review = reviewTransfer({
-    chainId: ARC_TESTNET_CHAIN_ID,
-    from: source.address,
-    to: dest,
-    amountWei,
-    balanceWei: balance,
-    data: "0x",
-    spentThisHourWei: hourSpent(),
-    allowedPeers: [peer],
+  const review = reviewTransfer({ ...policy, balanceWei: balance });
+  if (!review.ok) return stop("balance", review.code, review.detail);
+  emit("ok", "balance", "Balance read", `The sender holds ${formatUsdc(balance)} on chain.`, {
+    balance: formatUsdc(balance),
   });
-  if (!review.ok) {
-    step(trace, "fail", review.code, review.detail);
-    return { ok: false, code: review.code, error: review.detail, trace };
-  }
 
+  // 5 · simulate
   let gas: bigint;
   let maxFee: bigint;
+  let nonce: number;
   try {
     const block = await client.getBlock({ blockTag: "latest" });
-    const base = block.baseFeePerGas ?? FEE_FLOOR;
-    maxFee = base * 2n;
+    maxFee = (block.baseFeePerGas ?? FEE_FLOOR) * 2n;
     if (maxFee < FEE_FLOOR) maxFee = FEE_FLOOR;
     if (maxFee > FEE_CEILING) {
-      step(
-        trace,
-        "fail",
-        "Fee ceiling",
-        `Base fee implies maxFee ${maxFee} wei, above the ceiling.`,
+      return stop("simulate", "FEE_CEILING", "The network fee is above the desk's ceiling.");
+    }
+    [gas, nonce] = await Promise.all([
+      client.estimateGas({ account: from, to, value: amountWei, data: "0x" }),
+      client.getTransactionCount({ address: from, blockTag: "pending" }),
+    ]);
+    const worst = gas * maxFee;
+    if (balance < amountWei + worst) {
+      return stop(
+        "simulate",
+        "INSUFFICIENT_FUNDS",
+        `Balance ${formatUsdc(balance)} cannot cover ${formatUsdc(amountWei)} plus ${formatUsdc(worst)} gas.`,
       );
-      return { ok: false, code: "FEE_CEILING", error: "Base fee above ceiling", trace };
     }
-    gas = await client.estimateGas({
-      account: source.address,
-      to: review.to as Hex,
-      value: amountWei,
-      data: "0x",
-    });
-    const reserve = gas * maxFee;
-    if (balance < amountWei + reserve) {
-      const detail = `Balance is ${formatUsdc(balance)} USDC. This send needs ${formatUsdc(amountWei)} plus ${formatUsdc(reserve)} at the current base fee. Nothing was signed.`;
-      step(trace, "fail", "INSUFFICIENT_FUNDS", detail);
-      return { ok: false, code: "INSUFFICIENT_FUNDS", error: detail, trace };
-    }
-    step(
-      trace,
+    emit(
       "ok",
-      "Simulation",
-      `eth_estimateGas returned ${gas.toString()}. Worst-case gas is ${formatUsdc(reserve)} USDC. The key has not been used.`,
       "simulate",
-      { gas: gas.toString(), maxFee: maxFee.toString() },
-    );
-  } catch (e) {
-    const detail = publicError(e, "simulation failed");
-    step(trace, "fail", "Simulation", detail.slice(0, 300));
-    return { ok: false, code: "SIMULATION_FAILED", error: detail.slice(0, 300), trace };
-  }
-
-  const open = findInFlight(source.address, review.to, amountWei);
-  if (open && open.id !== requestId) {
-    const age = Date.now() - Date.parse(open.at);
-    if (!open.corroborated || age < 15_000) {
-      step(
-        trace,
-        "info",
-        "In flight",
-        `Same amount to the same address is already at ${open.txHash}. Not signing a second one.`,
-      );
-      return reconfirm(open, trace);
-    }
-  }
-
-  const wallet = createWalletClient({
-    account: source,
-    chain: arcTestnet,
-    transport: http(primaryUrl, {
-      timeout: 20_000,
-      retryCount: 0,
-      fetchOptions: {
-        headers: {
-          accept: "application/json",
-          "user-agent": "ArcRailDesk/1.0 (testnet-only; chain 5042002)",
-        },
-      },
-    }),
-  });
-  const nonce = await client.getTransactionCount({ address: source.address, blockTag: "pending" });
-  step(
-    trace,
-    "info",
-    "Signing",
-    `EIP-1559 · chainId ${ARC_TESTNET_CHAIN_ID} · nonce ${nonce} · to ${review.to} · value ${amountWei.toString()} wei (${formatUsdc(amountWei)}) · gas ${gas.toString()} · maxFeePerGas ${maxFee.toString()} · priority 0 · data 0x. The hash is fixed locally before any node sees it.`,
-    "broadcast",
-  );
-  let signed: Hex;
-  try {
-    signed = await wallet.signTransaction({
-      account: source,
-      chain: arcTestnet,
-      to: review.to as Hex,
-      value: amountWei,
-      data: "0x",
-      gas,
-      nonce,
-      type: "eip1559",
-      maxFeePerGas: maxFee,
-      maxPriorityFeePerGas: 0n,
-    });
-  } catch (e) {
-    const detail = publicError(e, "sign failed");
-    step(trace, "fail", "Signing", detail.slice(0, 400), "broadcast");
-    return { ok: false, code: "SIGN_FAILED", error: detail.slice(0, 400), trace };
-  }
-  const hash = keccak256(signed);
-  step(trace, "ok", "Signed locally", `Hash ${hash}. Not submitted yet.`, "broadcast", { hash });
-  try {
-    let accepted = false;
-    try {
-      const sent = await wallet.sendRawTransaction({ serializedTransaction: signed });
-      accepted = sent.toLowerCase() === hash.toLowerCase();
-      if (!accepted) {
-        step(
-          trace,
-          "fail",
-          "Broadcast",
-          `Node returned ${sent}, which is not the hash we signed. The ledger was not updated.`,
-          "broadcast",
-        );
-        return {
-          ok: false,
-          code: "BROADCAST_FAILED",
-          error: "Node returned a different hash",
-          trace,
-        };
-      }
-    } catch (e) {
-      const detail = publicError(e, "broadcast failed");
-      const visible = await client.getTransaction({ hash }).then(
-        () => true,
-        () => false,
-      );
-      if (!visible) {
-        step(
-          trace,
-          "fail",
-          "Broadcast failed",
-          `${detail.slice(0, 280)} The node does not have this hash. Nothing was recorded as in flight.`,
-          "broadcast",
-        );
-        return { ok: false, code: "BROADCAST_FAILED", error: detail.slice(0, 400), trace };
-      }
-      accepted = true;
-    }
-    if (!accepted) {
-      return { ok: false, code: "BROADCAST_FAILED", error: "Broadcast was not accepted", trace };
-    }
-    const pending: SettlementRecord = {
-      id: requestId,
-      at: new Date().toISOString(),
-      from: source.address,
-      to: review.to,
-      amount: formatUsdc(amountWei),
-      amountWei: amountWei.toString(),
-      txHash: hash,
-      blockNumber: null,
-      status: "pending",
-      gasUsed: null,
-      gasUsdc: null,
-      paymentId: input.paymentId ?? null,
-      attached: false,
-      explorerUrl: `${ARC_EXPLORER}/tx/${hash}`,
-      providers: [primaryUrl],
-      corroborated: false,
-    };
-    remember(pending, 0n, requestId, input.paymentId ?? null);
-    step(
-      trace,
-      "ok",
-      "Broadcast",
-      `${primaryUrl} accepted ${hash}. Waiting for inclusion. A retry will not sign again.`,
-      "broadcast",
+      "Dry run passed",
+      `The operator simulated it: ${gas} gas, at most ${formatUsdc(worst)} in fees.`,
       {
-        hash,
-        rpc: primaryUrl,
+        gas: gas.toString(),
+        maxFee: formatUsdc(worst),
+        nonce: String(nonce),
       },
     );
-    const receipt = await client.waitForTransactionReceipt({
-      hash,
-      timeout: 45_000,
-      confirmations: 1,
-    });
-    const tx = await client.getTransaction({ hash });
-    const signedBody: ReceiptBody = {
-      status: receipt.status,
-      blockNumber: receipt.blockNumber.toString(),
-      from: tx.from,
-      to: tx.to,
-      value: tx.value.toString(),
-      chainId: tx.chainId ?? null,
-    };
-    const intentBody: ReceiptBody = {
-      status: "success",
-      blockNumber: signedBody.blockNumber,
-      from: source.address,
-      to: review.to,
-      value: amountWei.toString(),
-      chainId: ARC_TESTNET_CHAIN_ID,
-    };
-    if (!sameReceipt({ ...intentBody, status: signedBody.status }, signedBody)) {
-      step(
-        trace,
-        "fail",
-        "Receipt mismatch",
-        "The transaction body does not match the signed intent. The ledger was not updated.",
-        "include",
-        { hash },
-      );
-      return {
-        ok: false,
-        code: "RECEIPT_MISMATCH",
-        error: "Transaction body diverged from the intent",
-        trace,
-        settlement: pending,
-      };
-    }
-    step(
-      trace,
-      receipt.status === "success" ? "ok" : "fail",
-      "Included",
-      `First receipt from ${primaryUrl} is in block ${receipt.blockNumber.toString()} with status ${receipt.status}. One source is not settlement.`,
-      "include",
-      { block: receipt.blockNumber.toString(), status: receipt.status, hash },
-    );
-    const second = await corroborate(hash, primaryUrl);
-    const providers = [primaryUrl];
-    let corroborated = false;
-    if (second) {
-      const again = await second.client.getTransactionReceipt({ hash });
-      const againTx = await second.client.getTransaction({ hash });
-      const againBody: ReceiptBody = {
-        status: again.status,
-        blockNumber: again.blockNumber.toString(),
-        from: againTx.from,
-        to: againTx.to,
-        value: againTx.value.toString(),
-        chainId: againTx.chainId ?? null,
-      };
-      if (!sameReceipt(signedBody, againBody)) {
-        step(
-          trace,
-          "fail",
-          "Providers disagree",
-          `${second.url} did not return the same receipt as ${primaryUrl}. The ledger was not updated.`,
-          "corroborate",
-        );
-        return {
-          ok: false,
-          code: "PROVIDER_DIVERGENCE",
-          error: "Two RPCs disagree",
-          trace,
-          settlement: {
-            ...pending,
-            blockNumber: receipt.blockNumber.toString(),
-            status: receipt.status,
-          },
-        };
-      }
-      providers.push(second.url);
-      corroborated = true;
-      step(
-        trace,
-        "ok",
-        "Second provider",
-        `${second.url} returned the same receipt in block ${again.blockNumber.toString()}.`,
-        "corroborate",
-        { witness: second.url, block: again.blockNumber.toString(), status: again.status },
-      );
-    } else {
-      const witnesses = await collectWitnesses(hash);
-      const summary = summariseWitnesses(witnesses);
-      const sameBody =
-        summary.corroborated &&
-        summary.status === "success" &&
-        summary.blockNumber === receipt.blockNumber.toString() &&
-        summary.value === amountWei.toString() &&
-        (summary.to ?? "").toLowerCase() === review.to &&
-        (summary.from ?? "").toLowerCase() === source.address.toLowerCase();
-      if (sameBody) {
-        providers.push("https://explorer.testnet.arc.io");
-        corroborated = true;
-        step(
-          trace,
-          "ok",
-          "Explorer agrees",
-          `The public explorer and an RPC both show block ${summary.blockNumber}.`,
-          "corroborate",
-          {
-            witness: "https://explorer.testnet.arc.io",
-            block: summary.blockNumber ?? "",
-            status: "success",
-          },
-        );
-      } else {
-        step(
-          trace,
-          "info",
-          "Second source",
-          "No other operator or the explorer has agreed yet. The hash is saved. Retrying will not sign again.",
-          "corroborate",
-        );
-      }
-    }
-    const gasWei = receipt.gasUsed * (receipt.effectiveGasPrice ?? 0n);
-    const gasMinor = Number(gasWei / 10n ** 12n);
-    const rec: SettlementRecord = {
-      ...pending,
-      at: new Date().toISOString(),
-      blockNumber: receipt.blockNumber.toString(),
-      status: receipt.status,
-      gasUsed: receipt.gasUsed.toString(),
-      gasUsdc: formatUsdc(gasWei),
-      providers,
-      corroborated,
-    };
-    if (receipt.status !== "success") {
-      step(
-        trace,
-        "fail",
-        "Reverted",
-        `Included in block ${rec.blockNumber} but the receipt status is reverted. The ledger was not updated.`,
-        "include",
-      );
-      remember(rec, 0n, requestId, null);
-      statusCache = null;
-      return { ok: false, code: "REVERTED", error: "Transaction reverted", trace, settlement: rec };
-    }
-    if (!corroborated) {
-      step(
-        trace,
-        "fail",
-        "Not corroborated",
-        "The transfer is on the first provider, but a second source has not agreed. The ledger was not updated. Retry uses the same hash and does not sign again.",
-        "corroborate",
-      );
-      remember(rec, 0n, requestId, null);
-      statusCache = null;
-      return {
-        ok: false,
-        code: "UNCORROBORATED",
-        error: "Waiting for a second source",
-        trace,
-        settlement: rec,
-      };
-    }
-    step(
-      trace,
-      "ok",
-      "Receipt",
-      `Success in block ${rec.blockNumber}. Gas ${rec.gasUsdc} USDC (${rec.gasUsed} gas). Value ${tx.value.toString()} wei. Chain ${tx.chainId}.`,
-      "include",
-      { block: rec.blockNumber ?? "", status: receipt.status, gasUsed: rec.gasUsed ?? "", hash },
-    );
-    if (input.paymentId) {
-      rec.attached = await attachPayment(input.paymentId, hash, gasMinor, trace);
-    }
-    remember(rec, amountWei, requestId, input.paymentId);
-    statusCache = null;
-    return { ok: true, trace, settlement: rec };
   } catch (e) {
-    const detail = publicError(e, "broadcast failed");
-    step(trace, "fail", "Broadcast failed", detail.slice(0, 400), "broadcast");
-    return { ok: false, code: "BROADCAST_FAILED", error: detail.slice(0, 400), trace };
+    return stop("simulate", "SIMULATION_FAILED", publicError(e, "simulation failed"));
   }
+
+  // 6 · sign, seal, then broadcast
+  let signed: Awaited<ReturnType<typeof signTransfer>>;
+  try {
+    signed = await signTransfer({
+      from: wallet,
+      valueWei: amountWei,
+      gas,
+      maxFeePerGas: maxFee,
+      nonce,
+    });
+  } catch (e) {
+    return stop("sign", "SIGN_FAILED", publicError(e, "sign failed"));
+  }
+  const record: SettlementRecord = {
+    id: input.requestId,
+    at: new Date().toISOString(),
+    wallet,
+    from,
+    to: signed.to,
+    amount: formatUsdc(amountWei),
+    amountWei: amountWei.toString(),
+    txHash: signed.hash,
+    raw: signed.raw,
+    status: "signed",
+    blockNumber: null,
+    blockHash: null,
+    gasUsed: null,
+    gasUsdc: null,
+    explorerUrl: `${ARC_EXPLORER}/tx/${signed.hash}`,
+    proven: false,
+    final: false,
+    operators: [],
+    checks: [],
+  };
+  try {
+    seal(record);
+  } catch (e) {
+    return stop(
+      "sign",
+      "JOURNAL_WRITE",
+      `${publicError(e)} The signed bytes were discarded, not sent.`,
+    );
+  }
+  emit(
+    "ok",
+    "sign",
+    "Signed and sealed",
+    "Signed once. The hash is fixed and written to the journal before any node sees it.",
+    {
+      hash: signed.hash,
+    },
+  );
+  return settle(record, emit);
 }
 
-async function reconfirm(prior: SettlementRecord, trace: TraceStep[]): Promise<SendResult> {
-  step(
-    trace,
-    "info",
-    "Recheck",
-    `Already broadcast ${prior.txHash}. No new signature. Reading the receipt, then a second source.`,
-    "corroborate",
+/** Send the same signed bytes to every operator. Safe to repeat: a node keeps one copy per hash. */
+async function broadcast(rec: SettlementRecord): Promise<string[]> {
+  const sent = await Promise.all(
+    ARC_WITNESS_RPCS.map(async ({ provider, url }): Promise<string | null> => {
+      try {
+        const got = await clientFor(url).sendRawTransaction({ serializedTransaction: rec.raw });
+        return got.toLowerCase() === rec.txHash.toLowerCase() ? provider : null;
+      } catch (e) {
+        return /already known|already imported|known transaction/i.test(String(e))
+          ? provider
+          : null;
+      }
+    }),
   );
-  try {
-    const healthy = await healthyRpc();
-    let receipt: Awaited<ReturnType<PublicClient["waitForTransactionReceipt"]>>;
-    try {
-      receipt = await healthy.client.waitForTransactionReceipt({
-        hash: prior.txHash as Hex,
-        timeout: 30_000,
-        confirmations: 1,
-      });
-    } catch {
-      const stillThere = await healthy.client.getTransaction({ hash: prior.txHash as Hex }).then(
-        () => true,
-        () => false,
+  return sent.filter((p): p is string => p !== null);
+}
+
+/** Everything after the signature. Shared by a first run, a retry and a restart. */
+async function settle(rec: SettlementRecord, emit: Emit): Promise<Outcome> {
+  const expected = {
+    from: rec.from,
+    to: rec.to,
+    valueWei: rec.amountWei,
+    chainId: ARC_TESTNET_CHAIN_ID,
+  };
+  let evidence = await gatherEvidence(rec.txHash).catch(() => null);
+  if (!evidence) {
+    const accepted = await broadcast(rec);
+    if (accepted.length > 0) {
+      if (rec.status === "signed") seal({ ...rec, status: "pending", at: rec.at });
+      rec = records.get(rec.id) ?? rec;
+      emit(
+        "ok",
+        "sign",
+        "Broadcast",
+        `${accepted.length} of ${ARC_WITNESS_RPCS.length} operators accepted the exact hash.`,
+        {
+          hash: rec.txHash,
+          accepted: accepted.join(", "),
+        },
       );
-      if (!stillThere) {
-        const dropped: SettlementRecord = {
-          ...prior,
-          status: "dropped",
-          corroborated: false,
-          at: new Date().toISOString(),
-        };
-        remember(dropped, 0n, prior.id, prior.paymentId);
-        byRequest.delete(prior.id);
-        if (prior.paymentId) byPayment.delete(prior.paymentId);
-        step(
-          trace,
-          "fail",
-          "Dropped",
-          "No operator still has this hash. It was not included. Run again to sign a new one.",
-          "broadcast",
-        );
-        return {
-          ok: false,
-          code: "DROPPED",
-          error: "The previous hash is no longer on any operator",
-          trace,
-          settlement: dropped,
-        };
-      }
-      step(
-        trace,
-        "fail",
-        "Still one source",
-        "The hash is known but not included yet. Nothing new was signed.",
-        "include",
-      );
-      return {
-        ok: false,
-        code: "UNCORROBORATED",
-        error: "Waiting for inclusion",
-        trace,
-        settlement: prior,
-      };
-    }
-    step(
-      trace,
-      receipt.status === "success" ? "ok" : "fail",
-      "Receipt",
-      `Block ${receipt.blockNumber.toString()} · ${receipt.status}.`,
-      "include",
-    );
-    const tx = await healthy.client.getTransaction({ hash: prior.txHash as Hex });
-    const seen: ReceiptBody = {
-      status: receipt.status,
-      blockNumber: receipt.blockNumber.toString(),
-      from: tx.from,
-      to: tx.to,
-      value: tx.value.toString(),
-      chainId: tx.chainId ?? null,
-    };
-    const expected: ReceiptBody = {
-      status: receipt.status,
-      blockNumber: seen.blockNumber,
-      from: prior.from,
-      to: prior.to,
-      value: prior.amountWei,
-      chainId: ARC_TESTNET_CHAIN_ID,
-    };
-    if (!sameReceipt(expected, seen)) {
-      step(
-        trace,
-        "fail",
-        "Receipt mismatch",
-        "The on-chain body does not match the recorded intent. The ledger was not updated.",
-        "include",
-      );
-      return {
-        ok: false,
-        code: "RECEIPT_MISMATCH",
-        error: "Transaction body diverged from the recorded intent",
-        trace,
-        settlement: prior,
-      };
-    }
-    if (receipt.status !== "success") {
-      const reverted: SettlementRecord = {
-        ...prior,
-        status: "reverted",
-        blockNumber: receipt.blockNumber.toString(),
-        corroborated: false,
-      };
-      remember(reverted, 0n, prior.id, null);
-      step(
-        trace,
-        "fail",
-        "Reverted",
-        "The receipt is reverted. The ledger was not updated.",
-        "include",
-      );
-      return {
-        ok: false,
-        code: "REVERTED",
-        error: "Transaction reverted",
-        trace,
-        settlement: reverted,
-      };
-    }
-    const second = await corroborate(prior.txHash as Hex, prior.providers[0] ?? healthy.url);
-    let agreedUrl: string | undefined;
-    if (second) {
-      const again = await second.client.getTransactionReceipt({ hash: prior.txHash as Hex });
-      const againTx = await second.client.getTransaction({ hash: prior.txHash as Hex });
-      const againBody: ReceiptBody = {
-        status: again.status,
-        blockNumber: again.blockNumber.toString(),
-        from: againTx.from,
-        to: againTx.to,
-        value: againTx.value.toString(),
-        chainId: againTx.chainId ?? null,
-      };
-      if (!sameReceipt(seen, againBody)) {
-        step(
-          trace,
-          "fail",
-          "Providers disagree",
-          `${second.url} did not return the same receipt. The ledger was not updated.`,
-          "corroborate",
-        );
-        return {
-          ok: false,
-          code: "PROVIDER_DIVERGENCE",
-          error: "Two RPCs disagree",
-          trace,
-          settlement: prior,
-        };
-      }
-      agreedUrl = second.url;
     } else {
-      const witnesses = await collectWitnesses(prior.txHash as Hex);
-      const summary = summariseWitnesses(witnesses);
-      const explorerBody: ReceiptBody = {
-        status: summary.status,
-        blockNumber: summary.blockNumber,
-        from: summary.from,
-        to: summary.to,
-        value: summary.value,
-        chainId: null,
-      };
-      if (summary.corroborated && sameReceipt(seen, explorerBody))
-        agreedUrl = "https://explorer.testnet.arc.io";
+      emit(
+        "info",
+        "sign",
+        "Broadcast",
+        "No operator confirmed acceptance yet. Looking for the hash on chain.",
+      );
     }
-    if (!agreedUrl) {
-      const partial: SettlementRecord = {
-        ...prior,
-        status: "success",
-        blockNumber: receipt.blockNumber.toString(),
-        corroborated: false,
-        providers: [...new Set([...(prior.providers ?? []), healthy.url])],
-      };
-      remember(partial, 0n, prior.id, null);
-      step(
-        trace,
+  }
+
+  // 7 · block   8 · proof
+  let verdict: Verdict | null = null;
+  let included = false;
+  const deadline = Date.now() + 45_000;
+  for (;;) {
+    evidence ??= await gatherEvidence(rec.txHash).catch(() => null);
+    if (evidence) {
+      verdict = await verifyEvidence(evidence, expected);
+      if (!included) {
+        included = true;
+        emit(
+          verdict.status === "reverted" ? "fail" : "ok",
+          "block",
+          verdict.status === "reverted" ? "Reverted" : "In a block",
+          `Block ${verdict.blockNumber}, position ${evidence.index + 1} of ${evidence.blockTransactions.length}. One operator's word is not settlement.`,
+          { block: verdict.blockNumber, blockHash: verdict.blockHash, status: verdict.status },
+        );
+      }
+      if (verdict.agreeing.length >= 2 || verdict.dissenting.length > 0) break;
+    }
+    if (Date.now() >= deadline) break;
+    evidence = null;
+    await sleep(600);
+  }
+
+  if (!evidence || !verdict) {
+    const nonce = parseTransaction(rec.raw as TransactionSerialized).nonce ?? 0;
+    const used = await healthyRpc()
+      .then(({ client }) => client.getTransactionCount({ address: rec.from as Hex }))
+      .catch(() => null);
+    if (used !== null && used > nonce) {
+      const dropped: SettlementRecord = { ...rec, status: "dropped", at: new Date().toISOString() };
+      seal(dropped);
+      emit(
         "fail",
-        "Still one source",
-        "A second operator has not returned this receipt yet. Nothing new was signed.",
-        "corroborate",
+        "block",
+        "Dropped",
+        "The chain used this nonce for something else. These bytes can never land. Run again for a new transfer.",
       );
-      return {
-        ok: false,
-        code: "UNCORROBORATED",
-        error: "Waiting for a second source",
-        trace,
-        settlement: partial,
-      };
+      return { ok: false, code: "DROPPED", error: "Superseded on chain", settlement: dropped };
     }
-    const gasWei = receipt.gasUsed * (receipt.effectiveGasPrice ?? 0n);
-    const next: SettlementRecord = {
-      ...prior,
-      corroborated: true,
-      providers: [...new Set([...(prior.providers ?? []), healthy.url, agreedUrl])],
-      blockNumber: receipt.blockNumber.toString(),
-      status: "success",
-      gasUsed: receipt.gasUsed.toString(),
-      gasUsdc: formatUsdc(gasWei),
-      attached: prior.attached,
-    };
-    if (prior.paymentId && !prior.attached) {
-      next.attached = await attachPayment(
-        prior.paymentId,
-        prior.txHash,
-        Number(gasWei / 10n ** 12n),
-        trace,
-      );
-    }
-    remember(next, BigInt(prior.amountWei || "0"), prior.id, prior.paymentId);
-    step(
-      trace,
-      "ok",
-      "Second source",
-      `${agreedUrl} confirmed block ${next.blockNumber}.`,
-      "corroborate",
+    emit(
+      "fail",
+      "block",
+      "Not in a block yet",
+      "No operator has a receipt. Retry re-sends the same bytes; it never signs again.",
     );
-    statusCache = null;
-    return { ok: true, replay: true, trace, settlement: next };
-  } catch (e) {
-    const detail = publicError(e, "recheck failed");
-    step(trace, "fail", "Recheck failed", detail.slice(0, 300), "corroborate");
+    return { ok: false, code: "PENDING", error: "Waiting for inclusion", settlement: rec };
+  }
+
+  for (const c of verdict.checks) {
+    if (c.id === "final" && !c.ok) emit("info", "proof", c.label, c.detail);
+    else emit(c.ok ? "ok" : "fail", "proof", c.label, c.detail);
+  }
+  saveEvidence(evidence);
+  const receipt = evidence.blockReceipts[evidence.index]!;
+  const before =
+    evidence.index > 0 ? BigInt(evidence.blockReceipts[evidence.index - 1]!.cumulativeGasUsed) : 0n;
+  const gasUsed = BigInt(receipt.cumulativeGasUsed) - before;
+  const tx = parseTransaction(rec.raw as TransactionSerialized);
+  const base = BigInt(evidence.header.baseFeePerGas ?? 0);
+  const price = tx.maxFeePerGas !== undefined && tx.maxFeePerGas < base ? tx.maxFeePerGas : base;
+  const next: SettlementRecord = {
+    ...rec,
+    at: new Date().toISOString(),
+    status: verdict.status === "unknown" ? "pending" : verdict.status,
+    blockNumber: verdict.blockNumber,
+    blockHash: verdict.blockHash,
+    gasUsed: gasUsed.toString(),
+    gasUsdc: formatUsdc(gasUsed * price),
+    proven: verdict.proven && verdict.status === "success",
+    final: verdict.final,
+    operators: verdict.agreeing,
+    checks: verdict.checks,
+  };
+  seal(next);
+  if (verdict.status === "reverted") {
     return {
       ok: false,
-      code: "UNCORROBORATED",
-      error: detail.slice(0, 300),
-      trace,
-      settlement: prior,
+      code: "REVERTED",
+      error: "The transfer reverted on chain.",
+      settlement: next,
     };
   }
-}
-
-async function attachPayment(
-  paymentId: string,
-  txHash: string,
-  gasMinor: number,
-  trace: TraceStep[],
-): Promise<boolean> {
-  const p = await db.payment.findUnique({ where: { id: paymentId } });
-  if (!p) {
-    step(
-      trace,
-      "info",
-      "Ledger",
-      `No rehearsal payment ${paymentId}. The chain transfer still stands.`,
-    );
-    return false;
+  if (!next.proven) {
+    const why = verdict.checks.find((c) => !c.ok && c.id !== "final");
+    return {
+      ok: false,
+      code: "UNPROVEN",
+      error: why?.detail ?? "Not proven yet.",
+      settlement: next,
+    };
   }
-  if (p.stage !== "APPROVED") {
-    step(
-      trace,
-      "info",
-      "Ledger",
-      `Payment is ${String(p.stage)}, not APPROVED, so the journal was left alone. The chain transfer still stands.`,
-    );
-    return false;
-  }
-  await db.payment.update({ where: { id: paymentId }, data: { txHash, live: true, gasMinor } });
-  await applyEvent(paymentId, "broadcast", { txHash, live: true });
-  await applyEvent(paymentId, "onchain", { txHash, live: true });
-  await applyEvent(paymentId, "confirm", { txHash, gasMinor, live: true });
-  step(
-    trace,
+  emit(
     "ok",
-    "Ledger",
-    `Payment ${paymentId} marked SETTLED against the corroborated receipt.`,
+    "proof",
+    "Settled",
+    `Proven locally and placed in block ${next.blockNumber} by ${next.operators.length} independent operators${next.final ? ", and the chain reports it final" : ""}.`,
+    {
+      operators: next.operators.join(", "),
+      gas: next.gasUsdc ?? "",
+    },
   );
-  return true;
+  return { ok: true, settlement: next };
 }
 
 export async function sweepReceiver(
@@ -1377,68 +719,24 @@ export async function sweepReceiver(
   ack?: boolean,
   onStep?: (step: TraceStep) => void,
 ): Promise<SendResult> {
-  const trace: TraceStep[] = [];
-  const id = requestId?.slice(0, 80);
-  if (id) touchJob(id);
-  const note = (level: TraceStep["level"], title: string, detail: string) => {
-    const row: TraceStep = {
-      at: new Date().toISOString(),
-      level,
-      stage: inferStage(title),
-      title,
-      detail,
-    };
-    trace.push(row);
-    if (id) touchJob(id, row);
-    try {
-      onStep?.(row);
-    } catch {
-      /* listener gone */
-    }
-  };
-  const stop = (result: SendResult): SendResult => {
-    if (id) touchJob(id, undefined, result);
-    return result;
-  };
-  const { desk, receiver } = accounts();
-  let client: PublicClient;
+  let amount = "0";
   try {
-    const healthy = await healthyRpc();
-    client = healthy.client;
-  } catch (e) {
-    const detail = publicError(e, "rpc failed");
-    note("fail", "RPC", detail);
-    return stop({ ok: false, code: "RPC", error: detail, trace });
+    const { client } = await healthyRpc();
+    const balance = await client.getBalance({ address: addresses().receiver });
+    const planned = sweepAmount(balance, hourSpent());
+    if (planned.ok) amount = formatUsdc(planned.amountWei);
+  } catch {
+    /* the run itself reports the RPC failure */
   }
-  const chainId = await client.getChainId();
-  if (chainId !== ARC_TESTNET_CHAIN_ID) {
-    note("fail", "Chain pin", `RPC chain is ${chainId}. Nothing was signed.`);
-    return stop({
-      ok: false,
-      code: "CHAIN_PIN",
-      error: `RPC chain is ${chainId}`,
-      trace,
-    });
-  }
-  const balance = await client.getBalance({ address: receiver.address });
-  const planned = sweepAmount(balance, hourSpent());
-  if (!planned.ok) {
-    note("fail", planned.code, planned.detail);
-    return stop({ ok: false, code: planned.code, error: planned.detail, trace });
-  }
-  note(
-    "info",
-    "Intent",
-    `Sweep ${formatUsdc(planned.amountWei)} testnet USDC back to the desk. Gas stays on the receiver.`,
-  );
-  return sendTestnet(
-    {
-      from: "receiver",
-      to: desk.address,
-      amount: formatUsdc(planned.amountWei),
-      requestId: requestId ?? `sweep-${Date.now()}`,
-      ack,
-    },
-    onStep,
-  );
+  return sendTestnet({ from: "receiver", amount, requestId, ack }, onStep);
 }
+
+/** Finish anything a previous process signed but did not see settle. */
+export async function recover(): Promise<number> {
+  const open = [...records.values()].filter((r) => r.status === "signed" || r.status === "pending");
+  for (const rec of open) {
+    await serial(() => settle(rec, () => undefined).catch(() => undefined));
+  }
+  return open.length;
+}
+void recover();
