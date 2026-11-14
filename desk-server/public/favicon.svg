@@ -1,0 +1,8 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32" role="img" aria-label="ArcRail Desk">
+  <rect width="32" height="32" rx="6" fill="#10231c"/>
+  <rect x="6" y="4" width="4" height="24" rx="1.5" fill="#5ee0a0"/>
+  <rect x="22" y="4" width="4" height="24" rx="1.5" fill="#5ee0a0"/>
+  <rect x="6" y="9" width="20" height="3" rx="1" fill="#e7f6ee"/>
+  <rect x="6" y="14.5" width="20" height="3" rx="1" fill="#5ee0a0"/>
+  <rect x="6" y="20" width="20" height="3" rx="1" fill="#e7f6ee"/>
+</svg>

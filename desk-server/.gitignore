@@ -1,0 +1,14 @@
+# Signing keys and the settlement log live here. Never commit.
+.data/
+.env
+.env.*
+!.env.example
+
+node_modules/
+dist/
+.output/
+.vercel/
+.nitro/
+.tanstack/
+*.log
+*.tsbuildinfo
