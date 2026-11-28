@@ -15,12 +15,16 @@ export function RandPanel() {
   const confirm = useConfirm();
   const [ref, setRef] = useState("");
   const [amount, setAmount] = useState("");
+  const [topMsg, setTopMsg] = useState<string | null>(null);
   if (!books?.fiat) return null;
   const f = books.fiat;
   const inv = (id?: string) => books.sales.find((d) => d.id === id)?.number ?? "";
   const due = f.randSettlements.filter((x) => x.status === "scheduled");
   const float = balance(books, "1060");
-  const topUp = float < FLOAT_TARGET ? FLOAT_TARGET - float : 0n;
+  // The top-up is the merchant's own money from the operating wallet, so never ask for more than it holds.
+  const operating = balance(books, "1020");
+  const want = float < FLOAT_TARGET ? FLOAT_TARGET - float : 0n;
+  const topUp = want < operating ? want : operating > 0n ? (operating / 1_000_000_000_000n) * 1_000_000_000_000n : 0n;
   const floatXfers = (books.transfers ?? []).filter((t) => t.kind === "float");
   const inFlight = floatXfers.some((t) => t.status === "sending");
   return (
@@ -31,15 +35,24 @@ export function RandPanel() {
     </div>}>
       <p className="mb-2 rounded bg-amber-50 p-2 text-xs text-amber-900">
         SIMULATION: no real rand moves. No bank, card network or EFT provider is called; the simulator stands in for one behind a single interface, so a partner can replace it. The rate (R{books.org.rate}/USD, {books.org.rateSource}) and fees are demo values.
-        Rand settles to <b>{f.bankAccount}</b> on the next business day (weekends and public holidays skipped). Rand in, USDC out is simulated too: the testnet wallets never receive that USDC.
+        Rand settles to <b>{f.bankAccount}</b> on the next business day (weekends and public holidays skipped). Rand paid in settles in real testnet USDC drawn from the float below.
       </p>
       <h3 className="mb-1 mt-3 text-sm font-semibold text-slate-800">On-ramp float</h3>
       <p className="mb-2 text-xs text-slate-600">
         A rand payment settled in USDC draws its USDC from this float, held in the collection wallet (real testnet USDC; the rand side is simulated). Float now <b>{fmtExact(float)} USDC</b> of a {fmtExact(FLOAT_TARGET)} USDC target. A rand payment larger than the float is refused until it is topped up.
         {topUp > 0n && <> <Btn small kind="primary" disabled={inFlight} onClick={async () => {
           if (!(await confirm(`Top up the on-ramp float with ${fmtExact(topUp)} USDC? One live transfer from the operating wallet to the collection wallet through the engine. Valueless testnet tokens.`, "Top up"))) return;
-          await run("Top up float", () => api("transfer.toCollection", { kind: "float", amount: fmtExact(topUp), memo: "On-ramp float top-up", requestId: `float-${floatXfers.length + 1}`, ack: true }));
+          setTopMsg(null);
+          const r = (await run("Top up float", () => api("transfer.toCollection", { kind: "float", amount: fmtExact(topUp), memo: "On-ramp float top-up", requestId: `float-${floatXfers.length + 1}`, ack: true }))) as
+            { refused?: { detail?: string }; sent?: boolean; note?: string; transfer?: { reason?: string; txHash?: string } } | undefined;
+          if (r?.refused) setTopMsg(`Not sent: ${r.refused.detail ?? "refused"}`);
+          else if (r && !r.sent && r.transfer?.reason) setTopMsg(`Not sent: ${r.transfer.reason}`);
+          else if (r?.note) setTopMsg(r.note);
+          else if (r?.transfer?.txHash) setTopMsg(`Sent: ${r.transfer.txHash}`);
         }}>{inFlight ? "Top-up in flight…" : `Top up float · ${fmtExact(topUp)} USDC`}</Btn></>}
+        {want > 0n && topUp === 0n && <span className="block text-amber-800">The operating wallet is empty in the books, so there is nothing to top up from yet.</span>}
+        {want > operating && topUp > 0n && <span className="block text-slate-500">Limited to the {fmtExact(operating)} USDC the operating wallet holds.</span>}
+        {topMsg && <span role="status" className="block break-all text-slate-800">{topMsg}</span>}
       </p>
       <h3 className="mb-1 mt-3 text-sm font-semibold text-slate-800">Customer payments in rand</h3>
       <Table caption="Rand payments" head={["When", "Invoice", "Method", "Reference", "Rand", "USDC equiv.", "Fee", "Status", "Settled"]} num={[4, 5, 6]} empty={<Empty text="No rand payments yet. Open an invoice's pay link and choose Pay in rand." />} rows={f.payments.map((p) => [
