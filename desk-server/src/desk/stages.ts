@@ -2,13 +2,14 @@
  * What the screen knows about a run. Pure: every state here is folded from steps the
  * server reported. Nothing is animated ahead of the server.
  */
-import type { SendResult, SettlementRecord, TraceStep } from "@/lib/arcrail/treasury.server";
+import type { SendResult, SentRecord, TraceStep } from "@/lib/arcrail/treasury.server";
 import type { ProviderPulse } from "@/lib/arcrail/rpc";
 
 export type { SendResult, TraceStep, ProviderPulse };
 export type { TreasuryStatus } from "@/lib/arcrail/treasury.server";
 export type { Check, Verdict, Attestation } from "@/lib/arcrail/proof";
-export type Settlement = Omit<SettlementRecord, "raw">;
+/** What the screen reads from a transfer, from a run result or the status list alike. */
+export type Settlement = Omit<SentRecord, "raw" | "circle">;
 export type StageId = TraceStep["stage"];
 
 /** Where the work happens. The rail is drawn through these lanes. */
@@ -28,7 +29,7 @@ export const STAGE_META: readonly StageMeta[] = [
     id: "policy",
     label: "Rules",
     lane: 1,
-    say: "The desk checks its own rules. No network, no key.",
+    say: "The desk checks its own rules, and this hour's spending on chain. No signature.",
   },
   { id: "chain", label: "Network", lane: 2, say: "An operator proves it is Arc testnet." },
   { id: "balance", label: "Balance", lane: 3, say: "The sender's balance is read from the chain." },
@@ -52,6 +53,15 @@ export const STAGE_META: readonly StageMeta[] = [
     say: "The desk recomputes the block itself. Two operators must name the same block.",
   },
 ];
+
+/** The Sign stage when Circle wallets sign: Circle holds the key and broadcasts. */
+export const CIRCLE_SIGN_SAY =
+  "Circle signs from the desk's Circle wallet and broadcasts. The request and its idempotency key are sealed in the journal first, so a retry never pays twice.";
+
+/** The sentence for a stage, for the signer that is active. */
+export function stageSay(meta: StageMeta, signer: "circle" | "local" | "none" | undefined): string {
+  return meta.id === "sign" && signer === "circle" ? CIRCLE_SIGN_SAY : meta.say;
+}
 
 export type StageState = "idle" | "now" | "ok" | "fail";
 

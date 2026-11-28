@@ -12,6 +12,29 @@ export const HOUR_CAP_WEI = 5_000_000_000_000_000_000n;
 /** Leave this on the sender so the next transfer can still pay gas. */
 export const GAS_RESERVE_WEI = 2_000_000_000_000_000n; // 0.002 USDC
 export const MIN_TRANSFER_WEI = 1_000_000_000_000n; // 0.000001 USDC
+/** Fee per gas bounds, in native wei: 20 gwei floor, 20,000 gwei absolute ceiling (both signers). */
+export const FEE_FLOOR_WEI = 20_000_000_000n;
+export const FEE_CEILING_WEI = 20_000_000_000_000n;
+
+/**
+ * Local keys' max fee per gas: twice the latest base fee (no base fee: the floor), never below
+ * the floor. Above the ceiling it returns null and the send is refused.
+ */
+export function localMaxFee(baseFee: bigint | null | undefined): bigint | null {
+  let max = (baseFee ?? FEE_FLOOR_WEI) * 2n;
+  if (max < FEE_FLOOR_WEI) max = FEE_FLOOR_WEI;
+  return max > FEE_CEILING_WEI ? null : max;
+}
+
+/** What a type-2 transaction pays per gas: min(max fee, base fee + priority fee). */
+export function paidPerGas(f: {
+  maxFee: bigint | undefined;
+  priority: bigint;
+  base: bigint;
+}): bigint {
+  const wanted = f.base + f.priority;
+  return f.maxFee !== undefined && f.maxFee < wanted ? f.maxFee : wanted;
+}
 
 const ZERO = `0x${"0".repeat(40)}`;
 const PRECOMPILE = /^0x0{36}[0-9a-f]{4}$/;
@@ -58,6 +81,7 @@ export const LEGAL_NOTICE =
 export const LEGAL_POINTS = [
   "Arc testnet only. Chain 5042002 is pinned into every signature. Mainnet chain 5042 is not configured and is refused by name before any key is used.",
   "The only addresses this desk will sign to are its own desk wallet and its own receiver wallet. A third-party address is refused. That is deliberate: this is not a remittance, a payout rail, or an intermediary service.",
+  "One exception to \"no calldata\", approved by the operator on 27 Nov 2026 so a payment and its reference (an invoice or payment-request id) land in the same transaction: a call to Arc's Memo contract (0x5294E9927c3306DcBaDb03fe70b92e01cCede505), function memo, whose only inner call is USDC.transfer to the desk's own other wallet. The transaction value is 0, the memo is at most 256 bytes and is never executed, and the same per-transfer cap, hourly cap and gas reserve apply. Any other contract, function, inner call, recipient, a memo inside a memo, or a non-zero value is refused.",
   "Testnet USDC has no redemption and no rand value. It is not money, not legal tender, and not an NPS Act payment. Joint Communication, SARB NPSD and FSCA, 28 May 2026.",
   "No financial advice and no intermediary service. Crypto assets are a FAIS financial product under General Notice 1350 of 19 October 2022 only when someone renders financial services in respect of them. This desk does not. It is not an FSP.",
   "No personal information is collected. Addresses and hashes are public chain data. Do not enter a name or an identity number. That is the POPIA minimum. Exchange-control rules are not engaged: no rand moves, and no asset of value crosses a border.",
@@ -209,15 +233,18 @@ function normalize(addr: string): string | null {
 export function sweepAmount(
   balanceWei: bigint,
   spentThisHourWei: bigint,
+  /** Gas to hold back. Never less than the fixed reserve. */
+  reserveWei: bigint = GAS_RESERVE_WEI,
 ): { ok: true; amountWei: bigint } | { ok: false; code: string; detail: string } {
-  if (balanceWei <= GAS_RESERVE_WEI) {
+  const reserve = reserveWei > GAS_RESERVE_WEI ? reserveWei : GAS_RESERVE_WEI;
+  if (balanceWei <= reserve) {
     return {
       ok: false,
       code: "NOTHING_TO_SWEEP",
-      detail: `Receiver holds ${formatUsdc(balanceWei)} USDC, which does not cover a sweep plus ${formatUsdc(GAS_RESERVE_WEI)} held back for gas.`,
+      detail: `Receiver holds ${formatUsdc(balanceWei)} USDC, which does not cover a sweep plus ${formatUsdc(reserve)} held back for gas.`,
     };
   }
-  const spendable = ((balanceWei - GAS_RESERVE_WEI) / 10n ** 12n) * 10n ** 12n;
+  const spendable = ((balanceWei - reserve) / 10n ** 12n) * 10n ** 12n;
   if (spendable < MIN_TRANSFER_WEI) {
     return {
       ok: false,

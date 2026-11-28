@@ -1,11 +1,23 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { ArrowRight, Droplets, ExternalLink, Loader2, Search, Send, Undo2 } from "lucide-react";
+import { Link } from "@tanstack/react-router";
+import {
+  ArrowRight,
+  Droplets,
+  ExternalLink,
+  Loader2,
+  Search,
+  Send,
+  Store,
+  Undo2,
+} from "lucide-react";
 import { cn } from "@/lib/utils";
 import { Copy } from "./bits";
+import { CodeMap } from "./CodeMap";
 import { Proof } from "./Proof";
 import { Rail } from "./Rail";
 import {
   STAGE_META,
+  stageSay,
   focusStage,
   lastSaid,
   readNdjson,
@@ -179,7 +191,8 @@ export default function Desk() {
   const said = lastSaid(steps, meta.id);
   const settlement: Settlement | undefined = result?.settlement ?? status?.settlements[0];
   const funded = status?.desk.funded === true;
-  const canRun = !busy && ack && !!status && !offline;
+  const viewOnly = status?.viewOnly === true;
+  const canRun = !busy && ack && !!status && !offline && !viewOnly;
   const up = pulse.filter((p) => p.ok).length;
   const reverse = sweeping && (busy || steps.length > 0);
 
@@ -187,13 +200,40 @@ export default function Desk() {
     <div className="mx-auto flex min-h-screen w-full max-w-6xl flex-col gap-5 px-4 pb-16 pt-4 sm:px-6">
       {/* bar */}
       <header className="flex flex-wrap items-center justify-between gap-3">
-        <p className="font-display text-lg font-semibold tracking-tight">
-          ArcRail <span className="text-brand">Desk</span>
-        </p>
+        <div className="flex flex-wrap items-center gap-3">
+          <p className="font-display text-lg font-semibold tracking-tight">
+            ArcRail <span className="text-brand">Desk</span>
+          </p>
+          <Link
+            to="/app"
+            className="glass glass-cobalt inline-flex min-h-11 items-center gap-2 rounded-full px-4 text-sm font-semibold text-white"
+          >
+            <Store className="h-4 w-4" aria-hidden="true" />
+            Merchant app (PoC)
+            <ArrowRight className="h-4 w-4" aria-hidden="true" />
+          </Link>
+        </div>
         <div className="flex flex-wrap items-center gap-2 text-xs">
           <span className="rounded-full border border-ember/50 px-3 py-1.5 font-semibold text-ember">
             Testnet · no value
           </span>
+          {viewOnly && (
+            <span className="rounded-full border border-sky/50 px-3 py-1.5 font-semibold text-sky">
+              View-only · signing off
+            </span>
+          )}
+          {status && !viewOnly && (
+            <span
+              className="rounded-full border border-border px-3 py-1.5 font-semibold text-mist"
+              title={
+                status.signer === "circle"
+                  ? "Circle Developer-Controlled Wallets hold the keys and broadcast"
+                  : "The desk's own keys in .env sign, and the desk broadcasts"
+              }
+            >
+              Signer: {status.signer === "circle" ? "Circle wallets" : "local keys"}
+            </span>
+          )}
           <span
             className="glass glass-void inline-flex items-center gap-2 rounded-full px-3 py-1.5 font-mono text-mist"
             title={pulse
@@ -285,7 +325,7 @@ export default function Desk() {
             )}
           </div>
           <p className="mt-1 font-display text-2xl font-semibold leading-tight tracking-tight sm:text-3xl">
-            {meta.say}
+            {stageSay(meta, status?.signer)}
           </p>
           {said && (
             <p
@@ -359,13 +399,19 @@ export default function Desk() {
               ) : (
                 <Send className="h-5 w-5" aria-hidden="true" />
               )}
-              {busy ? "Running" : funded ? "Send on Arc" : "Run the checks"}
+              {viewOnly
+                ? "Signing is off here"
+                : busy
+                  ? "Running"
+                  : funded
+                    ? "Send on Arc"
+                    : "Run the checks"}
             </button>
           </div>
         </div>
       </main>
 
-      {status && !funded && (
+      {status && !funded && !viewOnly && (
         <section
           aria-label="Fund the desk"
           className="glass glass-volt flex flex-wrap items-center gap-x-4 gap-y-3 rounded-plate px-5 py-4"
@@ -492,6 +538,9 @@ export default function Desk() {
         />
       )}
 
+      {/* the code behind it, lit by the rail */}
+      <CodeMap focus={focus} />
+
       {/* the fine print, folded */}
       <footer className="grid gap-3 text-sm lg:grid-cols-3">
         <details className="glass glass-void rounded-plate px-5 py-4">
@@ -535,18 +584,22 @@ export default function Desk() {
             <Row k="Per transfer" v={`${status?.caps.perTx ?? "—"} USDC`} />
             <Row
               k="This hour"
-              v={`${status?.caps.spentThisHour ?? "—"} of ${status?.caps.perHour ?? "—"}`}
+              v={`${status?.caps.spentThisHour ?? "—"} of ${status?.caps.perHour ?? "—"}${status?.caps.spentSource === "chain" ? " · on chain" : status ? " · journal only: chain unreadable, sends refused" : ""}`}
             />
             <Row
               k="Key"
               v={
-                status?.keyStore === "disk-encrypted"
-                  ? "encrypted on the server"
-                  : status?.keyStore === "env"
-                    ? "server environment"
-                    : status?.keyStore === "disk"
-                      ? "server file, not encrypted"
-                      : "memory only"
+                status?.keyStore === "circle"
+                  ? "Circle wallets (keys held by Circle)"
+                  : status?.keyStore === "disk-encrypted"
+                    ? "encrypted on the server"
+                    : status?.keyStore === "env"
+                      ? "server .env file"
+                      : status?.keyStore === "none"
+                        ? "none: view-only copy"
+                        : status?.keyStore === "disk"
+                          ? "server file, not encrypted"
+                          : "memory only"
               }
             />
             <Row

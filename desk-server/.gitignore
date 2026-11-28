@@ -9,6 +9,10 @@ dist/
 .output/
 .vercel/
 .nitro/
+.netlify/
 .tanstack/
 *.log
 *.tsbuildinfo
+
+# Circle Entity Secret recovery file (written once by registerEntitySecretCiphertext). Never commit.
+recovery/

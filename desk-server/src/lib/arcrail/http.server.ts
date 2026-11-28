@@ -1,5 +1,9 @@
 import { formatUsdc } from "./policy.ts";
 import { healthyRpc, pulseWitnesses } from "./rpc.ts";
+import { logDetail, plainError } from "./plainerror.ts";
+import { VIEW_ONLY } from "./keystore.server.ts";
+import { sameOrigin } from "./origin.ts";
+import { indexSource, quoteSource } from "./source.server.ts";
 import {
   evidenceFor,
   readJob,
@@ -26,9 +30,8 @@ function json(body: unknown, status = 200, extra?: Record<string, string>): Resp
 function fail(e: unknown): Response {
   const err = e as Error & { statusCode?: number };
   const code = typeof err.statusCode === "number" ? err.statusCode : 500;
-  const message = (err.message || "failed")
-    .replace(/0x[0-9a-fA-F]{64}\b/g, "0x[redacted]")
-    .slice(0, 400);
+  logDetail("api", e);
+  const message = plainError(e, "failed").slice(0, 400);
   return json({ error: message }, code >= 400 && code < 600 ? code : 500);
 }
 
@@ -50,18 +53,6 @@ async function readBody(req: Request): Promise<Record<string, unknown>> {
  * Browsers attach Origin (and Sec-Fetch-Site) to every cross-site POST, so a page on another
  * site cannot drive this desk. A request with neither header is a local tool such as curl.
  */
-function sameOrigin(request: Request): boolean {
-  const site = request.headers.get("sec-fetch-site");
-  if (site && site !== "same-origin" && site !== "none") return false;
-  const origin = request.headers.get("origin");
-  if (!origin) return true;
-  try {
-    return origin === new URL(request.url).origin;
-  } catch {
-    return false;
-  }
-}
-
 /** Untrusted JSON: keep a field only when it is a string of sane length. */
 function str(value: unknown, max = 120): string | undefined {
   return typeof value === "string" && value.length <= max ? value : undefined;
@@ -134,6 +125,15 @@ export async function handleArcApi(request: Request): Promise<Response> {
     if (method === "GET") {
       if (at("status")) return json(await treasuryStatus(url.searchParams.get("fresh") === "1"));
       if (at("pulse")) return json({ operators: await pulseWitnesses() });
+      if (at("source")) {
+        const q = url.searchParams;
+        if (!q.get("fn") && !q.get("file")) {
+          const ix = indexSource(q.get("part") ?? "");
+          return ix.ok ? json(ix.index) : json({ error: ix.error }, ix.status);
+        }
+        const r = quoteSource(q.get("part") ?? "", q.get("fn"), q.get("file"));
+        return r.ok ? json(r.quote) : json({ error: r.error }, r.status);
+      }
       if (at("jobs", "*")) {
         const job = readJob(decodeURIComponent(route[1]!));
         return json({ steps: job?.steps ?? [], result: job?.result ?? null });
@@ -154,6 +154,12 @@ export async function handleArcApi(request: Request): Promise<Response> {
     }
     if (method !== "POST") return json({ error: "Method not allowed." }, 405);
     if (!sameOrigin(request)) return json({ error: "Cross-origin requests are refused." }, 403);
+    if (VIEW_ONLY) {
+      return json(
+        { ok: false, error: "This is a view-only copy. Signing is off: it holds no keys." },
+        403,
+      );
+    }
 
     const raw = await readBody(request);
     if (raw.from !== undefined && raw.from !== "desk" && raw.from !== "receiver") {

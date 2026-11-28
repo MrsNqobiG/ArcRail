@@ -1,6 +1,15 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { focusStage, lastSaid, short, stageStates, type TraceStep } from "./stages.ts";
+import {
+  CIRCLE_SIGN_SAY,
+  STAGE_META,
+  focusStage,
+  lastSaid,
+  short,
+  stageSay,
+  stageStates,
+  type TraceStep,
+} from "./stages.ts";
 
 const step = (stage: TraceStep["stage"], level: TraceStep["level"]): TraceStep => ({
   at: "2026-11-14T00:00:00.000Z",
@@ -51,4 +60,13 @@ test("helpers", () => {
   assert.equal(lastSaid([step("sign", "info"), step("sign", "ok")], "sign")?.level, "ok");
   assert.equal(short("0x1234567890abcdef", 6, 4), "0x1234…cdef");
   assert.equal(short(null), "—");
+});
+
+test("the Sign sentence tells the truth about who signs", () => {
+  const sign = STAGE_META.find((s) => s.id === "sign")!;
+  assert.match(stageSay(sign, "local"), /bytes are sealed/);
+  assert.equal(stageSay(sign, "circle"), CIRCLE_SIGN_SAY);
+  assert.doesNotMatch(stageSay(sign, "circle"), /bytes are sealed/);
+  const block = STAGE_META.find((s) => s.id === "block")!;
+  assert.equal(stageSay(block, "circle"), block.say);
 });

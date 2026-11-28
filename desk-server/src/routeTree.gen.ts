@@ -10,11 +10,32 @@
 
 import { Route as rootRouteImport } from './routes/__root'
 import { Route as IndexRouteImport } from './routes/index'
+import { Route as AppRouteImport } from './routes/app'
 import { Route as ApiSplatRouteImport } from './routes/api/$'
+import { Route as AppIndexRouteImport } from './routes/app.index'
+import { Route as AppAccountingRouteImport } from './routes/app.accounting'
+import { Route as AppArchiveRouteImport } from './routes/app.archive'
+import { Route as AppComplianceRouteImport } from './routes/app.compliance'
+import { Route as AppItemsRouteImport } from './routes/app.items'
+import { Route as AppPurchasesRouteImport } from './routes/app.purchases'
+import { Route as AppReconcileRouteImport } from './routes/app.reconcile'
+import { Route as AppReportsRouteImport } from './routes/app.reports'
+import { Route as AppSalesRouteImport } from './routes/app.sales'
+import { Route as AppDesignRouteImport } from './routes/app_.design'
+import { Route as IIdRouteImport } from './routes/i.$id'
+import { Route as LegalPrivacyRouteImport } from './routes/legal.privacy'
+import { Route as LegalTermsRouteImport } from './routes/legal.terms'
+import { Route as PayIdRouteImport } from './routes/pay.$id'
+import { Route as ApiPocSplatRouteImport } from './routes/api/poc/$'
 
 const IndexRoute = IndexRouteImport.update({
   id: '/',
   path: '/',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const AppRoute = AppRouteImport.update({
+  id: '/app',
+  path: '/app',
   getParentRoute: () => rootRouteImport,
 } as any)
 const ApiSplatRoute = ApiSplatRouteImport.update({
@@ -22,31 +43,214 @@ const ApiSplatRoute = ApiSplatRouteImport.update({
   path: '/api/$',
   getParentRoute: () => rootRouteImport,
 } as any)
+const AppIndexRoute = AppIndexRouteImport.update({
+  id: '/',
+  path: '/',
+  getParentRoute: () => AppRoute,
+} as any)
+const AppAccountingRoute = AppAccountingRouteImport.update({
+  id: '/accounting',
+  path: '/accounting',
+  getParentRoute: () => AppRoute,
+} as any)
+const AppArchiveRoute = AppArchiveRouteImport.update({
+  id: '/archive',
+  path: '/archive',
+  getParentRoute: () => AppRoute,
+} as any)
+const AppComplianceRoute = AppComplianceRouteImport.update({
+  id: '/compliance',
+  path: '/compliance',
+  getParentRoute: () => AppRoute,
+} as any)
+const AppItemsRoute = AppItemsRouteImport.update({
+  id: '/items',
+  path: '/items',
+  getParentRoute: () => AppRoute,
+} as any)
+const AppPurchasesRoute = AppPurchasesRouteImport.update({
+  id: '/purchases',
+  path: '/purchases',
+  getParentRoute: () => AppRoute,
+} as any)
+const AppReconcileRoute = AppReconcileRouteImport.update({
+  id: '/reconcile',
+  path: '/reconcile',
+  getParentRoute: () => AppRoute,
+} as any)
+const AppReportsRoute = AppReportsRouteImport.update({
+  id: '/reports',
+  path: '/reports',
+  getParentRoute: () => AppRoute,
+} as any)
+const AppSalesRoute = AppSalesRouteImport.update({
+  id: '/sales',
+  path: '/sales',
+  getParentRoute: () => AppRoute,
+} as any)
+const AppDesignRoute = AppDesignRouteImport.update({
+  id: '/app_/design',
+  path: '/app/design',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const IIdRoute = IIdRouteImport.update({
+  id: '/i/$id',
+  path: '/i/$id',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const LegalPrivacyRoute = LegalPrivacyRouteImport.update({
+  id: '/legal/privacy',
+  path: '/legal/privacy',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const LegalTermsRoute = LegalTermsRouteImport.update({
+  id: '/legal/terms',
+  path: '/legal/terms',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const PayIdRoute = PayIdRouteImport.update({
+  id: '/pay/$id',
+  path: '/pay/$id',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const ApiPocSplatRoute = ApiPocSplatRouteImport.update({
+  id: '/api/poc/$',
+  path: '/api/poc/$',
+  getParentRoute: () => rootRouteImport,
+} as any)
 
 export interface FileRoutesByFullPath {
   '/': typeof IndexRoute
+  '/app': typeof AppRouteWithChildren
   '/api/$': typeof ApiSplatRoute
+  '/app/accounting': typeof AppAccountingRoute
+  '/app/archive': typeof AppArchiveRoute
+  '/app/compliance': typeof AppComplianceRoute
+  '/app/items': typeof AppItemsRoute
+  '/app/purchases': typeof AppPurchasesRoute
+  '/app/reconcile': typeof AppReconcileRoute
+  '/app/reports': typeof AppReportsRoute
+  '/app/sales': typeof AppSalesRoute
+  '/app/design': typeof AppDesignRoute
+  '/i/$id': typeof IIdRoute
+  '/legal/privacy': typeof LegalPrivacyRoute
+  '/legal/terms': typeof LegalTermsRoute
+  '/pay/$id': typeof PayIdRoute
+  '/app/': typeof AppIndexRoute
+  '/api/poc/$': typeof ApiPocSplatRoute
 }
 export interface FileRoutesByTo {
   '/': typeof IndexRoute
   '/api/$': typeof ApiSplatRoute
+  '/app/accounting': typeof AppAccountingRoute
+  '/app/archive': typeof AppArchiveRoute
+  '/app/compliance': typeof AppComplianceRoute
+  '/app/items': typeof AppItemsRoute
+  '/app/purchases': typeof AppPurchasesRoute
+  '/app/reconcile': typeof AppReconcileRoute
+  '/app/reports': typeof AppReportsRoute
+  '/app/sales': typeof AppSalesRoute
+  '/app/design': typeof AppDesignRoute
+  '/i/$id': typeof IIdRoute
+  '/legal/privacy': typeof LegalPrivacyRoute
+  '/legal/terms': typeof LegalTermsRoute
+  '/pay/$id': typeof PayIdRoute
+  '/app': typeof AppIndexRoute
+  '/api/poc/$': typeof ApiPocSplatRoute
 }
 export interface FileRoutesById {
   __root__: typeof rootRouteImport
   '/': typeof IndexRoute
+  '/app': typeof AppRouteWithChildren
   '/api/$': typeof ApiSplatRoute
+  '/app/accounting': typeof AppAccountingRoute
+  '/app/archive': typeof AppArchiveRoute
+  '/app/compliance': typeof AppComplianceRoute
+  '/app/items': typeof AppItemsRoute
+  '/app/purchases': typeof AppPurchasesRoute
+  '/app/reconcile': typeof AppReconcileRoute
+  '/app/reports': typeof AppReportsRoute
+  '/app/sales': typeof AppSalesRoute
+  '/app_/design': typeof AppDesignRoute
+  '/i/$id': typeof IIdRoute
+  '/legal/privacy': typeof LegalPrivacyRoute
+  '/legal/terms': typeof LegalTermsRoute
+  '/pay/$id': typeof PayIdRoute
+  '/app/': typeof AppIndexRoute
+  '/api/poc/$': typeof ApiPocSplatRoute
 }
 export interface FileRouteTypes {
   fileRoutesByFullPath: FileRoutesByFullPath
-  fullPaths: '/' | '/api/$'
+  fullPaths:
+    | '/'
+    | '/app'
+    | '/api/$'
+    | '/app/accounting'
+    | '/app/archive'
+    | '/app/compliance'
+    | '/app/items'
+    | '/app/purchases'
+    | '/app/reconcile'
+    | '/app/reports'
+    | '/app/sales'
+    | '/app/design'
+    | '/i/$id'
+    | '/legal/privacy'
+    | '/legal/terms'
+    | '/pay/$id'
+    | '/app/'
+    | '/api/poc/$'
   fileRoutesByTo: FileRoutesByTo
-  to: '/' | '/api/$'
-  id: '__root__' | '/' | '/api/$'
+  to:
+    | '/'
+    | '/api/$'
+    | '/app/accounting'
+    | '/app/archive'
+    | '/app/compliance'
+    | '/app/items'
+    | '/app/purchases'
+    | '/app/reconcile'
+    | '/app/reports'
+    | '/app/sales'
+    | '/app/design'
+    | '/i/$id'
+    | '/legal/privacy'
+    | '/legal/terms'
+    | '/pay/$id'
+    | '/app'
+    | '/api/poc/$'
+  id:
+    | '__root__'
+    | '/'
+    | '/app'
+    | '/api/$'
+    | '/app/accounting'
+    | '/app/archive'
+    | '/app/compliance'
+    | '/app/items'
+    | '/app/purchases'
+    | '/app/reconcile'
+    | '/app/reports'
+    | '/app/sales'
+    | '/app_/design'
+    | '/i/$id'
+    | '/legal/privacy'
+    | '/legal/terms'
+    | '/pay/$id'
+    | '/app/'
+    | '/api/poc/$'
   fileRoutesById: FileRoutesById
 }
 export interface RootRouteChildren {
   IndexRoute: typeof IndexRoute
+  AppRoute: typeof AppRouteWithChildren
   ApiSplatRoute: typeof ApiSplatRoute
+  AppDesignRoute: typeof AppDesignRoute
+  IIdRoute: typeof IIdRoute
+  LegalPrivacyRoute: typeof LegalPrivacyRoute
+  LegalTermsRoute: typeof LegalTermsRoute
+  PayIdRoute: typeof PayIdRoute
+  ApiPocSplatRoute: typeof ApiPocSplatRoute
 }
 
 declare module '@tanstack/react-router' {
@@ -58,6 +262,13 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof IndexRouteImport
       parentRoute: typeof rootRouteImport
     }
+    '/app': {
+      id: '/app'
+      path: '/app'
+      fullPath: '/app'
+      preLoaderRoute: typeof AppRouteImport
+      parentRoute: typeof rootRouteImport
+    }
     '/api/$': {
       id: '/api/$'
       path: '/api/$'
@@ -65,12 +276,150 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof ApiSplatRouteImport
       parentRoute: typeof rootRouteImport
     }
+    '/app/': {
+      id: '/app/'
+      path: '/'
+      fullPath: '/app/'
+      preLoaderRoute: typeof AppIndexRouteImport
+      parentRoute: typeof AppRoute
+    }
+    '/app/accounting': {
+      id: '/app/accounting'
+      path: '/accounting'
+      fullPath: '/app/accounting'
+      preLoaderRoute: typeof AppAccountingRouteImport
+      parentRoute: typeof AppRoute
+    }
+    '/app/archive': {
+      id: '/app/archive'
+      path: '/archive'
+      fullPath: '/app/archive'
+      preLoaderRoute: typeof AppArchiveRouteImport
+      parentRoute: typeof AppRoute
+    }
+    '/app/compliance': {
+      id: '/app/compliance'
+      path: '/compliance'
+      fullPath: '/app/compliance'
+      preLoaderRoute: typeof AppComplianceRouteImport
+      parentRoute: typeof AppRoute
+    }
+    '/app/items': {
+      id: '/app/items'
+      path: '/items'
+      fullPath: '/app/items'
+      preLoaderRoute: typeof AppItemsRouteImport
+      parentRoute: typeof AppRoute
+    }
+    '/app/purchases': {
+      id: '/app/purchases'
+      path: '/purchases'
+      fullPath: '/app/purchases'
+      preLoaderRoute: typeof AppPurchasesRouteImport
+      parentRoute: typeof AppRoute
+    }
+    '/app/reconcile': {
+      id: '/app/reconcile'
+      path: '/reconcile'
+      fullPath: '/app/reconcile'
+      preLoaderRoute: typeof AppReconcileRouteImport
+      parentRoute: typeof AppRoute
+    }
+    '/app/reports': {
+      id: '/app/reports'
+      path: '/reports'
+      fullPath: '/app/reports'
+      preLoaderRoute: typeof AppReportsRouteImport
+      parentRoute: typeof AppRoute
+    }
+    '/app/sales': {
+      id: '/app/sales'
+      path: '/sales'
+      fullPath: '/app/sales'
+      preLoaderRoute: typeof AppSalesRouteImport
+      parentRoute: typeof AppRoute
+    }
+    '/app_/design': {
+      id: '/app_/design'
+      path: '/app/design'
+      fullPath: '/app/design'
+      preLoaderRoute: typeof AppDesignRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/i/$id': {
+      id: '/i/$id'
+      path: '/i/$id'
+      fullPath: '/i/$id'
+      preLoaderRoute: typeof IIdRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/legal/privacy': {
+      id: '/legal/privacy'
+      path: '/legal/privacy'
+      fullPath: '/legal/privacy'
+      preLoaderRoute: typeof LegalPrivacyRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/legal/terms': {
+      id: '/legal/terms'
+      path: '/legal/terms'
+      fullPath: '/legal/terms'
+      preLoaderRoute: typeof LegalTermsRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/pay/$id': {
+      id: '/pay/$id'
+      path: '/pay/$id'
+      fullPath: '/pay/$id'
+      preLoaderRoute: typeof PayIdRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/api/poc/$': {
+      id: '/api/poc/$'
+      path: '/api/poc/$'
+      fullPath: '/api/poc/$'
+      preLoaderRoute: typeof ApiPocSplatRouteImport
+      parentRoute: typeof rootRouteImport
+    }
   }
 }
 
+interface AppRouteChildren {
+  AppAccountingRoute: typeof AppAccountingRoute
+  AppArchiveRoute: typeof AppArchiveRoute
+  AppComplianceRoute: typeof AppComplianceRoute
+  AppItemsRoute: typeof AppItemsRoute
+  AppPurchasesRoute: typeof AppPurchasesRoute
+  AppReconcileRoute: typeof AppReconcileRoute
+  AppReportsRoute: typeof AppReportsRoute
+  AppSalesRoute: typeof AppSalesRoute
+  AppIndexRoute: typeof AppIndexRoute
+}
+
+const AppRouteChildren: AppRouteChildren = {
+  AppAccountingRoute: AppAccountingRoute,
+  AppArchiveRoute: AppArchiveRoute,
+  AppComplianceRoute: AppComplianceRoute,
+  AppItemsRoute: AppItemsRoute,
+  AppPurchasesRoute: AppPurchasesRoute,
+  AppReconcileRoute: AppReconcileRoute,
+  AppReportsRoute: AppReportsRoute,
+  AppSalesRoute: AppSalesRoute,
+  AppIndexRoute: AppIndexRoute,
+}
+
+const AppRouteWithChildren = AppRoute._addFileChildren(AppRouteChildren)
+
 const rootRouteChildren: RootRouteChildren = {
   IndexRoute: IndexRoute,
+  AppRoute: AppRouteWithChildren,
   ApiSplatRoute: ApiSplatRoute,
+  AppDesignRoute: AppDesignRoute,
+  IIdRoute: IIdRoute,
+  LegalPrivacyRoute: LegalPrivacyRoute,
+  LegalTermsRoute: LegalTermsRoute,
+  PayIdRoute: PayIdRoute,
+  ApiPocSplatRoute: ApiPocSplatRoute,
 }
 export const routeTree = rootRouteImport
   ._addFileChildren(rootRouteChildren)
