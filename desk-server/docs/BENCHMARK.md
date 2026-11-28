@@ -22,6 +22,7 @@ What ArcRail can learn from the businesses it models itself on, and what to buil
 11. [Ranked recommendations](#11-ranked-recommendations)
 12. [Decisions for the user](#12-decisions-for-the-user)
 13. [Sources](#13-sources)
+14. [From their open-source code](#14-from-their-open-source-code)
 
 ---
 
@@ -758,3 +759,61 @@ Every page relied on above, all accessed 28 Nov 2026. Pages that failed, or were
 - **Failed:** two Stitch help pages (403, 404) and two Peach payout pages (404).
 
 The full research notes behind this document, with every claim tagged and every URL tried, are kept outside the repo in the session notes folder.
+
+---
+
+## 14. From their open-source code
+
+Read on 28 Nov 2026 with `gh`, read-only; nothing copied. Licences: stripe-node, the Xero repos and the community Yoco plugin are MIT; Circle's SDK and samples are Apache-2.0. Quotes are a line or less, with links.
+
+### 14.1 What exists
+
+| Company | Public code | Verdict |
+|---|---|---|
+| Yoco | The `yoco` GitHub org has **no public repos**. Only community code: [medusa-payment-yoco](https://github.com/Nolunga/medusa-payment-yoco) (MIT), [flutter_yoco](https://github.com/Miso-0/flutter_yoco) | No official SDK or plugin. Community code shows how developers use the API, not Yoco's own rules. |
+| Ozow | No official org (`ozow` on GitHub is an unrelated user). Community only: [omnipay-ozow](https://github.com/tradesafe/omnipay-ozow) (MIT), [easy_ozow](https://github.com/wdtheprovider/easy_ozow) | No official code. Community code confirms the legacy form-post hash scheme below. |
+| Xero | Official and rich: [Xero-OpenAPI](https://github.com/XeroAPI/Xero-OpenAPI), [xero-node](https://github.com/XeroAPI/xero-node), [xero-php-webhook](https://github.com/XeroAPI/xero-php-webhook), [XeroWebhooksReceiver](https://github.com/XeroAPI/XeroWebhooksReceiver) | Best source for books and webhooks. |
+| Circle | [circle-nodejs-sdk](https://github.com/circlefin/circle-nodejs-sdk), [arc-commerce](https://github.com/circlefin/arc-commerce), [payments-sample-app](https://github.com/circlefin/payments-sample-app), [arc-fintech](https://github.com/circlefin/arc-fintech), [arc-p2p-payments](https://github.com/circlefin/arc-p2p-payments) | Closest to ArcRail: an Arc USDC checkout with a webhook handler. |
+| Stripe | [stripe-node](https://github.com/stripe/stripe-node) (MIT) | Reference for retries, idempotency and signatures. |
+
+### 14.2 Patterns extracted
+
+| Area | What the code does | Source |
+|---|---|---|
+| **Stripe signature** | Header `t=…,v1=…`; signed string is `${timestamp}.${payload}`; `DEFAULT_TOLERANCE = 300` s; typed failure reasons including `timestamp_outside_tolerance`; needs the raw body | [Webhooks.ts](https://github.com/stripe/stripe-node/blob/master/src/Webhooks.ts) |
+| **Stripe retries** | Backoff 0.5 s doubling to a 5 s cap, jittered to half-to-full, never under the base; retries connection errors, 409 and 5xx; obeys the server header `stripe-should-retry: true/false` over its own rules; one extra retry on a closed connection even when retries are off | [RequestSender.ts](https://github.com/stripe/stripe-node/blob/master/src/RequestSender.ts) |
+| **Stripe idempotency** | The SDK **auto-keys every POST** (`stripe-node-retry-<uuid>`), reused across its own retries, so a retry cannot double-charge | same file |
+| **Stripe versioning** | Dated, named version pinned in the SDK and generated from the OpenAPI spec (`2026-11-18.endive`) | [apiVersion.ts](https://github.com/stripe/stripe-node/blob/master/src/apiVersion.ts) |
+| **Xero webhook** | Signature is `base64(HMAC-SHA256(raw body, key))` in `x-xero-signature`; constant-time compare (`hash_equals`); **200 if valid, 401 if not**; the sample warns the body must be read raw | [xero-php-webhook](https://github.com/XeroAPI/xero-php-webhook/blob/master/index.php) |
+| **Xero payload** | Thin: `resourceId`, `tenantId`, `eventCategory`, `eventType`, `eventDateUtc`, plus per-batch `firstEventSequence`, `lastEventSequence`, `entropy` | [xero-webhooks.yaml](https://github.com/XeroAPI/Xero-OpenAPI/blob/master/xero-webhooks.yaml) |
+| **Xero invoice enum** | `DRAFT, SUBMITTED, DELETED, AUTHORISED, PAID, VOIDED`; types `ACCREC`, `ACCPAY` and credit-note, overpayment and prepayment variants | [xero_accounting.yaml](https://github.com/XeroAPI/Xero-OpenAPI/blob/master/xero_accounting.yaml) |
+| **Xero API shape** | `idempotencyKey` parameter on writes; `pageSize` (sample 100); `unitdp` to choose decimal places; `summarizeErrors` for per-item validation results; `ValidationException` with `ErrorNumber`; payments carry `PaymentID`, `BatchPaymentID`, `Reference`, `IsReconciled` | same spec |
+| **Circle statuses** | Payment: `pending, confirmed, paid, failed, action_required`. Payout: `pending, complete, failed`. Settlement: `pending, settled`, with `details[]`. The SDK's default base URL is `api-sandbox.circle.com` (sandbox by default, live is opt-in) | [models](https://github.com/circlefin/circle-nodejs-sdk/tree/main/src/generated/models), [base.ts](https://github.com/circlefin/circle-nodejs-sdk/blob/main/src/generated/base.ts) |
+| **Circle webhook (arc-commerce)** | Reads `x-circle-signature` and `x-circle-key-id`; fetches the public key from `/v2/notifications/publicKey/{keyId}`; `createVerify("SHA256")` over the raw body; 400 missing headers, 403 bad signature, 422 missing `notificationId` or `notificationType`; answers `webhooks.test`; maps `QUEUED/SENT/PENDING` to pending, then `CONFIRMED`, `COMPLETE`, `FAILED`; **the settle step is one database function, so duplicate or racing deliveries credit at most once**; every event is stored with a `signature_valid` flag | [route.ts](https://github.com/circlefin/arc-commerce/blob/master/app/api/circle/webhook/route.ts) |
+| **Yoco (community)** | Amounts in **integer cents**; local minimum check (R2.00); `Idempotency-Key` built from session, resource and amount (`initiate-<session>-<resource>-<cents>`), so a retried checkout replays; maps Yoco `expired` to cancelled | [yoco-payment.ts](https://github.com/Nolunga/medusa-payment-yoco/blob/main/src/services/yoco-payment.ts) |
+| **Ozow (community)** | Legacy form post: `HashCheck` is SHA-512 over the fields in a fixed order plus the private key, **lowercased** before hashing; an `IsTest` switch; `Optional1..5` echo fields for your own reference | [PurchaseRequest.php](https://github.com/tradesafe/omnipay-ozow/blob/master/src/Message/PurchaseRequest.php) |
+
+The community Yoco key has the same shape as ArcRail's engine request id (`apiguard.ts:12`): subject plus amount. Independent confirmation the pattern is right.
+
+### 14.3 Gaps in ArcRail, ranked
+
+ArcRail files read: `src/lib/poc/money.ts`, `apiguard.ts`, `api.server.ts`, `src/lib/arcrail/plainerror.ts`, `rpc.ts`.
+
+1. **No webhook handler, inbound or outbound.** Circle's own sample shows what ArcRail needs for Circle notifications: raw body, key-id header, public-key fetch, 400/403/422, a test event, one atomic settle step. Today ArcRail only polls the chain. *(Supports R4.)*
+2. **No event dedupe store.** Circle's sample keeps `notificationId` and settles once under a race; Xero sends batches with sequences. ArcRail needs an events table keyed by event id before any webhook, so replays are harmless. *(R4.)*
+3. **No replay window on signatures.** Stripe signs the timestamp and rejects over 300 s. Xero and Circle sign the body only, so a captured delivery can be replayed. For ArcRail's own webhooks use the timestamped scheme (Standard Webhooks, R4) and enforce 300 s; take Xero's constant-time compare and 401 on failure.
+4. **No HTTP idempotency at the edge** (confirms R6). Stripe's SDK keys every POST by default; ArcRail's "Create invoice" does not. Add `Idempotent-Replayed` and a typed "key reused with a different body" error.
+5. **Retry rules are ad hoc.** `transientFailure` in `plainerror.ts` retries 429, 5xx and timeouts and honours `Retry-After`, which is good. Missing against Stripe: jitter (`rpc.ts` doubles 30 s to 5 min with none, so two instances retry in step) and a way to say "do not retry" (`stripe-should-retry: false`). Add jitter and a never-retry class for reverts.
+6. **No `mode` on objects and no API version.** Circle's SDK defaults to sandbox and Stripe pins a dated version. Stamp `mode: "test"` (R5) and an `Arcrail-Version` header so schemas can change without breaking merchants.
+7. **Error codes are free text.** Circle publishes `payment-error-code`, `payout-error-code` and `transfer-error-code` enums; Xero returns `ErrorNumber` plus `Type`. ArcRail refusals already return `code, stage, detail` (`api.server.ts:274`); publish the list as a stable enum.
+8. **No pagination.** Xero has `pageSize`; Stripe uses cursors. Add cursor pagination to list endpoints before a merchant has a few hundred rows.
+9. **Status vocabulary.** Circle's payout `pending/complete/failed` and settlement `pending/settled` map closely to ArcRail's `queued, sending, settled`; consider showing Circle's words externally and keeping ours internal. Keep the invoice states: Xero's enum is the same set.
+10. **Reconciliation fields.** Xero payments carry `BatchPaymentID` and `IsReconciled`; Circle settlements carry `id`, `entityId` and `details[]`. ArcRail has settlement and batch ids; expose them in every list and webhook so a merchant can match a statement line to one batch.
+
+**Where ArcRail is already ahead:** money is `bigint` wei with a 6-decimal rule and no floats (`money.ts`), stricter than Yoco's integer cents or Xero's `unitdp`; a sealed write-ahead journal before broadcast; testnet-only by construction.
+
+### 14.4 Not found or not checked
+
+- No official Yoco or Ozow WooCommerce plugin repos on GitHub. WordPress.org plugin zips were not downloaded (needs permission).
+- Circle's `payments-sample-app` has only a StableFX signature debug page, so `arc-commerce` was read instead.
+- `xero-node` was not read in depth; the OpenAPI spec it is generated from was. Stripe's handling of several `v1` signatures (secret rotation) was not confirmed from code.
