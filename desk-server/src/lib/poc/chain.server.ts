@@ -177,7 +177,12 @@ export async function explorerTransfers(wallet: string, cursor: number, deps: Pa
   let params: ExplorerPage["next_page_params"] = null;
   for (let page = 0; page < d.maxPages; page++) {
     const qs = params ? `?${new URLSearchParams(Object.entries(params).filter(([, v]) => v != null).map(([k, v]) => [k, String(v)]))}` : "";
-    const r = await d.fetch(base + qs, { headers: { accept: "application/json" }, signal: AbortSignal.timeout(d.explorerTimeoutMs) });
+    // A referenced timer, not AbortSignal.timeout(): that one is unref'd, so on Node 22 the process can
+    // exit before it fires and a hanging request is never cut off (CI saw exactly that).
+    const ac = new AbortController();
+    const timer = setTimeout(() => ac.abort(new Error(`Explorer timed out after ${d.explorerTimeoutMs} ms`)), d.explorerTimeoutMs);
+    let r: Response;
+    try { r = await d.fetch(base + qs, { headers: { accept: "application/json" }, signal: ac.signal }); } finally { clearTimeout(timer); }
     if (!r.ok) throw new Error(`Explorer answered ${r.status}`);
     const body = (await r.json()) as Partial<ExplorerPage>;
     if (!Array.isArray(body.items)) throw new Error("Unexpected explorer shape: no items");
