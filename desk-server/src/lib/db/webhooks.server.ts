@@ -6,7 +6,7 @@
 import { randomBytes } from "node:crypto";
 import type { Books } from "../poc/books.ts";
 import { EVENT_TYPES, MAX_ATTEMPTS, backoffSec, checkEndpointUrl, envelope, raise, signatureHeader, snapshot, type Snapshot } from "../poc/webhooks.ts";
-import { BlockedError, pinnedFetch, type Resolver } from "../poc/pinnedfetch.server.ts";
+import { pinnedFetch, type Resolver } from "../poc/pinnedfetch.server.ts";
 import type { Db } from "./db.server.ts";
 
 const rid = (p: string) => `${p}_${randomBytes(8).toString("hex")}`;
