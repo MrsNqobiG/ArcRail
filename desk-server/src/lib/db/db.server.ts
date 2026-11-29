@@ -64,6 +64,14 @@ let shared: Promise<Db> | null = null;
 export function sharedDb(): Promise<Db> | null {
   const url = process.env.DATABASE_URL;
   if (!url) return null;
-  shared ??= (async () => { const d = pgDb(url); await migrate(d); return d; })();
+  if (!shared) {
+    const attempt = (async () => { const d = pgDb(url); await migrate(d); return d; })();
+    shared = attempt;
+    // A refused connection is the caller's error, never a process crash; the next call tries again.
+    attempt.catch((e: unknown) => {
+      if (shared === attempt) shared = null;
+      console.error("database:", e instanceof Error ? e.message : e);
+    });
+  }
   return shared;
 }

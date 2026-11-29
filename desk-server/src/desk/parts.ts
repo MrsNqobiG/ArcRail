@@ -366,7 +366,7 @@ export const PARTS: readonly Part[] = [
     id: "pocapi",
     layer: "api",
     name: "Merchant front door",
-    does: "The merchant app's server. It checks each request, updates the books saved on disk, and pays bills only through the desk's payment engine, never on its own. It also keeps old books in an archive you can still read.",
+    does: "The merchant app's server. It checks each request, updates the books saved on disk, and pays bills only through the desk's payment engine, never on its own. It also keeps old books in an archive you can still read. The books live in a cloud database (Neon Postgres) with a daily backup, each business's books kept apart from the others. Other software can connect through a numbered API with its own keys, and gets signed messages (webhooks) when something happens, sent only to public addresses.",
     files: [
       "src/lib/poc/api.server.ts",
       "src/lib/poc/store.server.ts",
@@ -375,6 +375,7 @@ export const PARTS: readonly Part[] = [
       "src/lib/poc/storepg.server.ts",
       "src/lib/poc/storecore.test.ts",
       "src/lib/db/db.server.ts",
+      "src/lib/db/shared.test.ts",
       "src/lib/db/journal.db.server.ts",
       "src/lib/db/testdb.ts",
       "src/lib/db/merchants.server.ts",
@@ -412,6 +413,11 @@ export const PARTS: readonly Part[] = [
     ],
     fns: [
       { name: "handlePocApi", does: "Sends every /api/poc request to the right place." },
+      { name: "handleV1", file: "src/lib/poc/v1.server.ts", does: "Answers other software that connects with an API key: invoices, payments and payouts, one business at a time." },
+      { name: "authenticate", file: "src/lib/db/apikeys.server.ts", does: "Checks an API key. Only a scrambled copy of each key is stored, so a leaked database gives no keys away." },
+      { name: "deliverDue", file: "src/lib/db/webhooks.server.ts", does: "Sends waiting webhook messages, each signed so the receiver can tell it came from us, and retries later ones that failed." },
+      { name: "pinnedFetch", file: "src/lib/poc/pinnedfetch.server.ts", does: "Looks up a webhook address once, refuses private ones, and connects to exactly that address so it cannot be swapped mid-send." },
+      { name: "startDailyBackup", file: "src/lib/db/backup.server.ts", does: "Takes a copy of the whole database once a day and keeps the last 30." },
       { name: "load", file: "src/lib/poc/store.server.ts", does: "Gives the books from memory, loaded from Postgres (Neon) or the JSON file." },
       {
         name: "mutate",

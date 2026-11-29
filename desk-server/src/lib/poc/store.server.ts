@@ -4,7 +4,7 @@
  * is mirrored into the database. On a view-only copy (hosted demo) the books live in memory only.
  */
 import { join } from "node:path";
-import { sharedDb } from "../db/db.server.ts";
+import { sharedDb, type Db } from "../db/db.server.ts";
 import { DATA_DIR, VIEW_ONLY, addresses } from "../arcrail/keystore.server.ts";
 import {
   approvePurchase, approveSales, createPurchase, createSales, emptyBooks, outstanding, post, recordBillPayment, type Books,
@@ -18,34 +18,36 @@ import { scanEvents, startWebhookWorker } from "../db/webhooks.server.ts";
 import { snapshot, type Snapshot } from "./webhooks.ts";
 import { exportDb, exportFiles, startDailyBackup } from "../db/backup.server.ts";
 
-const dbp = VIEW_ONLY ? null : sharedDb();
+const useDb = !VIEW_ONLY && !!sharedDb();
+/** The database, asked for afresh each time, so a connection that failed earlier is retried. */
+const dbp = (): Promise<Db> => sharedDb() ?? Promise.reject(new Error("DATABASE_URL is not set"));
 const store = createStore(
-  dbp ? pgPersistence(() => dbp) : filePersistence(DATA_DIR, VIEW_ONLY),
+  useDb ? pgPersistence(dbp) : filePersistence(DATA_DIR, VIEW_ONLY),
   // Only the default merchant gets the demo history; every other merchant starts empty.
   (id) => (id === DEFAULT_MERCHANT ? seed(emptyBooks(addresses().receiver)) : emptyBooks(addresses().receiver)),
   {
-    remote: !!dbp,
+    remote: useDb,
     // Webhook events are raised from every saved change, whichever door it came through (API, sync, pay page).
-    observe: dbp ? { snap: snapshot, changed: async (id, before, b) => { await scanEvents(await dbp, id, b, before as Snapshot); } } : undefined,
+    observe: useDb ? { snap: snapshot, changed: async (id, before, b) => { await scanEvents(await dbp(), id, b, before as Snapshot); } } : undefined,
   },
 );
 
 let journalWork: Promise<unknown> = Promise.resolve();
 /** Copy the engine journal into the database (or rebuild the file from it). Never blocks or fails a change. */
 function syncJournal(): Promise<unknown> {
-  if (!dbp) return journalWork;
-  journalWork = journalWork.then(async () => { try { await reconcileJournal(await dbp, join(DATA_DIR, "journal.jsonl"), DEFAULT_MERCHANT); } catch (e) { console.error("journal sync:", e instanceof Error ? e.message : e); } });
+  if (!useDb) return journalWork;
+  journalWork = journalWork.then(async () => { try { await reconcileJournal(await dbp(), join(DATA_DIR, "journal.jsonl"), DEFAULT_MERCHANT); } catch (e) { console.error("journal sync:", e instanceof Error ? e.message : e); } });
   return journalWork;
 }
 let startup: Promise<void> | null = null;
 /** Once per process: get the journal back from the database before anything is signed, and start the daily backup. A failure is retried by the next request. */
 function start(): Promise<void> {
   startup ??= (async () => {
-    if (dbp) {
-      await reconcileJournal(await dbp, join(DATA_DIR, "journal.jsonl"), DEFAULT_MERCHANT);
-      startWebhookWorker(await dbp, (e) => console.error("webhook worker:", e instanceof Error ? e.message : e));
+    if (useDb) {
+      await reconcileJournal(await dbp(), join(DATA_DIR, "journal.jsonl"), DEFAULT_MERCHANT);
+      startWebhookWorker(await dbp(), (e) => console.error("webhook worker:", e instanceof Error ? e.message : e));
     }
-    if (!VIEW_ONLY) startDailyBackup(DATA_DIR, async () => (dbp ? exportDb(await dbp) : exportFiles(DATA_DIR)), (e) => console.error("daily backup:", e instanceof Error ? e.message : e));
+    if (!VIEW_ONLY) startDailyBackup(DATA_DIR, async () => (useDb ? exportDb(await dbp()) : exportFiles(DATA_DIR)), (e) => console.error("daily backup:", e instanceof Error ? e.message : e));
   })().catch((e) => { startup = null; throw e; });
   return startup;
 }
@@ -83,7 +85,7 @@ export function startFreshBooks(stamp: string): Promise<{ archived: { dir: strin
  * name another merchant's books. Several merchants need the database; the file store serves only the default.
  */
 export function merchantBooks(merchantId: string) {
-  if (!dbp && merchantId !== DEFAULT_MERCHANT) throw new Error("Several merchants need DATABASE_URL.");
+  if (!useDb && merchantId !== DEFAULT_MERCHANT) throw new Error("Several merchants need DATABASE_URL.");
   return {
     merchantId,
     ready: () => ready(merchantId),

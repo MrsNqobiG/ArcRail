@@ -49,3 +49,14 @@ test("confirm: every irreversible action names the document and what it will do"
   assert.equal(confirmText({ action: "deleteRule", name: "Market stall" }), 'Delete the bank rule "Market stall"? Receipts it would have coded will go to suspense instead.');
   assert.equal(confirmText({ action: "deleteItem", code: "FW", name: "Flat white" }), "Delete the item FW (Flat white)? Documents that already use it keep their lines.");
 });
+
+test("pct: a share of a whole as a whole percent for bar widths, from bigint wei with no floats on the money", async () => {
+  const { pct } = await import("./format.ts");
+  const u = 10n ** 18n;
+  assert.equal(pct(u, 4n * u), 25);
+  assert.equal(pct(0n, 0n), 0); // nothing to show, not NaN
+  assert.equal(pct(5n * u, 4n * u), 100); // clamped
+  assert.equal(pct(-u, 4n * u), 0); // a negative never draws backwards
+  assert.equal(pct(1n, 10n ** 30n), 1); // tiny but non-zero still shows a sliver
+  assert.equal(pct(2n * u, 3n * u), 67); // rounds half up
+});

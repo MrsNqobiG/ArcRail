@@ -63,3 +63,11 @@ export function confirmText(c: ConfirmFor): string {
     case "deleteItem": return `Delete the item ${c.code} (${c.name})? Documents that already use it keep their lines.`;
   }
 }
+
+/** A part of a whole as a whole percent (0–100) for drawing bars. Bigint in, integer out; a non-zero part never vanishes. */
+export function pct(part: bigint, whole: bigint): number {
+  if (part <= 0n || whole <= 0n) return 0;
+  if (part >= whole) return 100;
+  const p = Number((part * 200n + whole) / (2n * whole)); // round half up
+  return p < 1 ? 1 : p;
+}
