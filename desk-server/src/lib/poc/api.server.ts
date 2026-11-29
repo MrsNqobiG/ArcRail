@@ -529,7 +529,7 @@ export async function handlePocApi(request: Request): Promise<Response> {
     const gate = pocGate({ method: request.method, viewOnly: VIEW_ONLY });
     if (gate) return json(gate.body, gate.status);
     const body = (await request.json()) as Body;
-    if (body.type === "reset") { archiveBeforeReset(load()); return json(resetBooks()); } // evidence is archived first
+    if (body.type === "reset") { archiveBeforeReset(load()); return json(await resetBooks()); } // evidence is archived first
     if (body.type === "books.freshStart") {
       if (body.confirm !== "start fresh") return json({ error: "Confirm with \"start fresh\": the current books are archived and new books start on the current wallets." }, 422);
       const stamp = archiveStamp(new Date(), archives().map((a) => a.stamp));

@@ -52,8 +52,23 @@ test("a view-only copy serves the demo books from memory and writes nothing", ()
 test("a view-only copy can reset its in-memory books without touching disk", () => {
   const { out, files } = run(
     VIEW_ONLY,
-    `const b = s.resetBooks(); console.log(JSON.stringify({ sales: b.sales.length }));`,
+    `const b = await s.resetBooks(); console.log(JSON.stringify({ sales: b.sales.length }));`,
   );
   assert.ok(Number(out.sales) > 0);
   assert.deepEqual(files, []);
+});
+
+test("a reset waits for a change in flight, so disk and memory end on the same books", () => {
+  const { out } = run(
+    {},
+    `import("node:fs").then(async (fs) => {
+  const slow = s.mutate(async (b) => { await new Promise((r) => setTimeout(r, 50)); b.contacts.push({ id: "c_late", name: "Late", kind: "customer" }); });
+  const reset = s.resetBooks();
+  await Promise.all([slow, reset]);
+  const disk = JSON.parse(fs.readFileSync(process.env.ARC_DATA_DIR + "/poc-books.json", "utf8"));
+  console.log(JSON.stringify({ same: JSON.stringify(disk.contacts.map((c) => c.id)) === JSON.stringify(s.load().contacts.map((c) => c.id)), late: s.load().contacts.some((c) => c.id === "c_late") }));
+});`,
+  );
+  assert.equal(out.same, true, "disk matches memory");
+  assert.equal(out.late, false, "the reset is the last word");
 });

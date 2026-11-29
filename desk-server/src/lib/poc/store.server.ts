@@ -56,7 +56,12 @@ export function startFreshBooks(stamp: string): Promise<{ archived: { dir: strin
 export const archives = () => listArchives(DATA_DIR);
 export const archivedBooks = (stamp: string) => readArchive(DATA_DIR, stamp);
 
-export function resetBooks() { cache = seed(emptyBooks(addresses().receiver)); save(cache); return cache; }
+/** Reset on the same single-writer chain, so a change in flight cannot save old books over the new ones. */
+export function resetBooks(): Promise<Books> {
+  const run = chain.then(() => { cache = seed(emptyBooks(addresses().receiver)); save(cache); return cache; });
+  chain = run.catch(() => undefined);
+  return run;
+}
 
 const day = (offset: number) => new Date(Date.now() + offset * 864e5).toISOString().slice(0, 10);
 const L = (description: string, qty: number, unit: string, account: string, vatBp = 1500) => ({ description, qty, unit: usdc(unit).toString(), vatBp, account });
