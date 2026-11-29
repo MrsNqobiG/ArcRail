@@ -1,0 +1,239 @@
+openapi: 3.0.3
+info:
+  title: ArcRail merchant API
+  version: "1"
+  description: |
+    Create invoices and payment links, read payments and payouts, and send refunds. **Testnet only.**
+
+    - Authenticate with a per-merchant key: `Authorization: Bearer arc_test_...`. Create one with `npm run api:key -- <merchant-id>`. It is shown once and stored only as a hash.
+    - Amounts: `amount`, `total`, `fee`, `net` ... are whole numbers of wei (18 decimals) **as strings**; `*_usdc` fields show the same value as a decimal string. Request amounts such as `unit_price` are decimal strings (`"12.50"`), never JSON numbers.
+    - **Idempotency:** send `Idempotency-Key` (1-255 visible characters) on any POST. A retry with the same key and body returns the first response (header `Idempotent-Replayed: true`) and never acts twice. The same key with a different body is `422 idempotency_key_reuse`. Errors are stored too: after a `500`, use a new key. Keys last 24 hours and are scoped to your merchant.
+    - **Lists** are newest first. Pass `limit` (1-100, default 20) and `cursor` (the previous page's `next_cursor`).
+    - **Errors** always look like `{"error": {"code": "...", "message": "...", "param": "..."}}`.
+    - Webhooks are documented in `docs/WEBHOOKS.md`.
+servers:
+  - url: /api/v1
+security:
+  - bearer: []
+components:
+  securitySchemes:
+    bearer: { type: http, scheme: bearer, description: "arc_test_... key" }
+  parameters:
+    Limit: { name: limit, in: query, schema: { type: integer, minimum: 1, maximum: 100, default: 20 } }
+    Cursor: { name: cursor, in: query, schema: { type: string }, description: "next_cursor from the previous page" }
+    IdempotencyKey: { name: Idempotency-Key, in: header, required: false, schema: { type: string, minLength: 1, maxLength: 255 } }
+  responses:
+    Error:
+      description: Error
+      content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } }
+  schemas:
+    Error:
+      type: object
+      required: [error]
+      properties:
+        error:
+          type: object
+          required: [code, message]
+          properties:
+            code:
+              type: string
+              enum: [unauthorized, invalid_request, not_found, method_not_allowed, conflict, rejected, idempotency_key_reuse, idempotency_in_progress, payload_too_large, internal_error, not_available]
+            message: { type: string }
+            param: { type: string }
+    Wei: { type: string, pattern: "^[0-9]+$", description: "whole wei, as a string" }
+    List:
+      type: object
+      required: [object, data, has_more, next_cursor]
+      properties:
+        object: { type: string, enum: [list] }
+        data: { type: array, items: {} }
+        has_more: { type: boolean }
+        next_cursor: { type: string, nullable: true }
+    Customer:
+      type: object
+      properties: { id: { type: string }, object: { type: string }, name: { type: string }, email: { type: string, nullable: true }, wallet: { type: string, nullable: true } }
+    InvoiceLine:
+      type: object
+      required: [description, unit_price]
+      properties:
+        description: { type: string, maxLength: 200 }
+        quantity: { type: string, example: "1.5", description: "up to 4 decimals; default 1" }
+        unit_price: { type: string, example: "12.50", description: "USDC, decimal string" }
+        vat_bp: { type: integer, minimum: 0, maximum: 10000, default: 1500, description: "VAT in basis points" }
+        account: { type: string, default: "4000" }
+    InvoiceCreate:
+      type: object
+      required: [customer_id, due_date, lines]
+      properties:
+        customer_id: { type: string }
+        due_date: { type: string, format: date }
+        issue_date: { type: string, format: date }
+        reference: { type: string }
+        draft: { type: boolean, description: "true leaves it as a draft; default approves it so it can be paid" }
+        lines: { type: array, minItems: 1, maxItems: 100, items: { $ref: "#/components/schemas/InvoiceLine" } }
+    Invoice:
+      type: object
+      properties:
+        id: { type: string }
+        object: { type: string }
+        number: { type: string }
+        status: { type: string, enum: [draft, awaiting_approval, awaiting_payment, partly_paid, paid, overdue, void] }
+        customer_id: { type: string }
+        issue_date: { type: string }
+        due_date: { type: string }
+        reference: { type: string, nullable: true }
+        payment_link_id: { type: string, nullable: true }
+        currency: { type: string }
+        lines: { type: array, items: { type: object } }
+        subtotal: { $ref: "#/components/schemas/Wei" }
+        vat: { $ref: "#/components/schemas/Wei" }
+        total: { $ref: "#/components/schemas/Wei" }
+        amount_paid: { $ref: "#/components/schemas/Wei" }
+        amount_due: { $ref: "#/components/schemas/Wei" }
+        total_usdc: { type: string }
+        amount_due_usdc: { type: string }
+    PaymentLinkCreate:
+      type: object
+      description: Either `invoice_id` (a link for what is outstanding) or `amount` (a quick sale).
+      properties:
+        invoice_id: { type: string }
+        amount: { type: string, example: "12.50", description: "whole cents" }
+        label: { type: string }
+        expires_in: { type: integer, minimum: 60, maximum: 604800, default: 3600, description: "seconds" }
+    PaymentLink:
+      type: object
+      properties:
+        id: { type: string }
+        object: { type: string }
+        invoice_id: { type: string, nullable: true }
+        label: { type: string }
+        status: { type: string, enum: [open, partly_paid, paid, overpaid, expired] }
+        amount: { $ref: "#/components/schemas/Wei" }
+        amount_usdc: { type: string }
+        amount_paid: { $ref: "#/components/schemas/Wei" }
+        expires_at: { type: string, format: date-time }
+        created_at: { type: string, format: date-time }
+        url: { type: string, description: "path of the hosted pay page" }
+    Payment:
+      type: object
+      properties:
+        id: { type: string, description: "the transaction hash" }
+        object: { type: string }
+        tx_hash: { type: string }
+        from: { type: string }
+        to: { type: string }
+        amount: { $ref: "#/components/schemas/Wei" }
+        amount_usdc: { type: string }
+        received_at: { type: string, format: date-time }
+        status: { type: string, description: "matched, policy, exception, held, blocked or pending" }
+        payment_link_id: { type: string, nullable: true }
+        invoice_id: { type: string, nullable: true }
+    Payout:
+      type: object
+      properties:
+        id: { type: string }
+        object: { type: string }
+        status: { type: string, enum: [queued, sending, settled] }
+        receipt_tx: { type: string }
+        payment_link_id: { type: string, nullable: true }
+        invoice_id: { type: string, nullable: true }
+        gross: { $ref: "#/components/schemas/Wei" }
+        fee: { $ref: "#/components/schemas/Wei" }
+        net: { $ref: "#/components/schemas/Wei" }
+        tx_hash: { type: string, nullable: true }
+        queued_at: { type: string }
+        settled_at: { type: string, nullable: true }
+        reason: { type: string, nullable: true }
+    Refund:
+      type: object
+      properties:
+        id: { type: string }
+        object: { type: string }
+        status: { type: string, enum: [due, sending, refunded] }
+        duplicate_tx: { type: string }
+        exception_id: { type: string }
+        payout_id: { type: string, nullable: true }
+        amount: { $ref: "#/components/schemas/Wei" }
+        tx_hash: { type: string, nullable: true }
+        refunded_at: { type: string, nullable: true }
+paths:
+  /customers:
+    get: { summary: List customers, parameters: [{ $ref: "#/components/parameters/Limit" }, { $ref: "#/components/parameters/Cursor" }], responses: { "200": { description: A page of customers, content: { application/json: { schema: { $ref: "#/components/schemas/List" } } } }, default: { $ref: "#/components/responses/Error" } } }
+    post:
+      summary: Create a customer
+      parameters: [{ $ref: "#/components/parameters/IdempotencyKey" }]
+      requestBody: { required: true, content: { application/json: { schema: { type: object, required: [name], properties: { name: { type: string }, email: { type: string }, wallet: { type: string } } } } } }
+      responses: { "201": { description: Created, content: { application/json: { schema: { $ref: "#/components/schemas/Customer" } } } }, default: { $ref: "#/components/responses/Error" } }
+  /customers/{id}:
+    get: { summary: Get a customer, parameters: [{ name: id, in: path, required: true, schema: { type: string } }], responses: { "200": { description: The customer, content: { application/json: { schema: { $ref: "#/components/schemas/Customer" } } } }, default: { $ref: "#/components/responses/Error" } } }
+  /invoices:
+    get: { summary: List invoices, parameters: [{ $ref: "#/components/parameters/Limit" }, { $ref: "#/components/parameters/Cursor" }, { name: status, in: query, schema: { type: string } }], responses: { "200": { description: A page of invoices, content: { application/json: { schema: { $ref: "#/components/schemas/List" } } } }, default: { $ref: "#/components/responses/Error" } } }
+    post:
+      summary: Create an invoice
+      parameters: [{ $ref: "#/components/parameters/IdempotencyKey" }]
+      requestBody: { required: true, content: { application/json: { schema: { $ref: "#/components/schemas/InvoiceCreate" } } } }
+      responses: { "201": { description: Created, content: { application/json: { schema: { $ref: "#/components/schemas/Invoice" } } } }, default: { $ref: "#/components/responses/Error" } }
+  /invoices/{id}:
+    get: { summary: Get an invoice, parameters: [{ name: id, in: path, required: true, schema: { type: string } }], responses: { "200": { description: The invoice, content: { application/json: { schema: { $ref: "#/components/schemas/Invoice" } } } }, default: { $ref: "#/components/responses/Error" } } }
+  /invoices/{id}/void:
+    post: { summary: Void an invoice, parameters: [{ name: id, in: path, required: true, schema: { type: string } }, { $ref: "#/components/parameters/IdempotencyKey" }], responses: { "200": { description: The voided invoice, content: { application/json: { schema: { $ref: "#/components/schemas/Invoice" } } } }, default: { $ref: "#/components/responses/Error" } } }
+  /payment_links:
+    get: { summary: List payment links, parameters: [{ $ref: "#/components/parameters/Limit" }, { $ref: "#/components/parameters/Cursor" }], responses: { "200": { description: A page of payment links, content: { application/json: { schema: { $ref: "#/components/schemas/List" } } } }, default: { $ref: "#/components/responses/Error" } } }
+    post:
+      summary: Create a payment link (for an invoice, or a quick sale)
+      parameters: [{ $ref: "#/components/parameters/IdempotencyKey" }]
+      requestBody: { required: true, content: { application/json: { schema: { $ref: "#/components/schemas/PaymentLinkCreate" } } } }
+      responses: { "201": { description: Created, content: { application/json: { schema: { $ref: "#/components/schemas/PaymentLink" } } } }, default: { $ref: "#/components/responses/Error" } }
+  /payment_links/{id}:
+    get: { summary: Get a payment link, parameters: [{ name: id, in: path, required: true, schema: { type: string } }], responses: { "200": { description: The link, content: { application/json: { schema: { $ref: "#/components/schemas/PaymentLink" } } } }, default: { $ref: "#/components/responses/Error" } } }
+  /payment_links/{id}/expire:
+    post: { summary: Close a payment link early, parameters: [{ name: id, in: path, required: true, schema: { type: string } }, { $ref: "#/components/parameters/IdempotencyKey" }], responses: { "200": { description: The expired link, content: { application/json: { schema: { $ref: "#/components/schemas/PaymentLink" } } } }, default: { $ref: "#/components/responses/Error" } } }
+  /payments:
+    get: { summary: List payments received (read-only; they arrive on chain), parameters: [{ $ref: "#/components/parameters/Limit" }, { $ref: "#/components/parameters/Cursor" }], responses: { "200": { description: A page of payments, content: { application/json: { schema: { $ref: "#/components/schemas/List" } } } }, default: { $ref: "#/components/responses/Error" } } }
+  /payments/{tx_hash}:
+    get: { summary: Get a payment, parameters: [{ name: tx_hash, in: path, required: true, schema: { type: string } }], responses: { "200": { description: The payment, content: { application/json: { schema: { $ref: "#/components/schemas/Payment" } } } }, default: { $ref: "#/components/responses/Error" } } }
+  /payouts:
+    get: { summary: List payouts to the merchant, parameters: [{ $ref: "#/components/parameters/Limit" }, { $ref: "#/components/parameters/Cursor" }, { name: status, in: query, schema: { type: string } }], responses: { "200": { description: A page of payouts, content: { application/json: { schema: { $ref: "#/components/schemas/List" } } } }, default: { $ref: "#/components/responses/Error" } } }
+  /payouts/{id}:
+    get: { summary: Get a payout, parameters: [{ name: id, in: path, required: true, schema: { type: string } }], responses: { "200": { description: The payout, content: { application/json: { schema: { $ref: "#/components/schemas/Payout" } } } }, default: { $ref: "#/components/responses/Error" } } }
+  /payouts/settle:
+    post:
+      summary: Send every queued payout now (moves testnet USDC)
+      description: Only the merchant wired to the payment engine can call this (others get `501 not_available`). Send an Idempotency-Key.
+      parameters: [{ $ref: "#/components/parameters/IdempotencyKey" }]
+      requestBody: { content: { application/json: { schema: { type: object, properties: { acknowledge_testnet: { type: boolean } } } } } }
+      responses: { "200": { description: The payouts that were handled, content: { application/json: { schema: { $ref: "#/components/schemas/List" } } } }, default: { $ref: "#/components/responses/Error" } }
+  /refunds:
+    get: { summary: List refunds, parameters: [{ $ref: "#/components/parameters/Limit" }, { $ref: "#/components/parameters/Cursor" }], responses: { "200": { description: A page of refunds, content: { application/json: { schema: { $ref: "#/components/schemas/List" } } } }, default: { $ref: "#/components/responses/Error" } } }
+    post:
+      summary: Mark a duplicate payout so it can be refunded
+      parameters: [{ $ref: "#/components/parameters/IdempotencyKey" }]
+      requestBody: { required: true, content: { application/json: { schema: { type: object, required: [exception_id], properties: { exception_id: { type: string } } } } } }
+      responses: { "201": { description: The refund, now due, content: { application/json: { schema: { $ref: "#/components/schemas/Refund" } } } }, default: { $ref: "#/components/responses/Error" } }
+  /refunds/{id}:
+    get: { summary: Get a refund, parameters: [{ name: id, in: path, required: true, schema: { type: string } }], responses: { "200": { description: The refund, content: { application/json: { schema: { $ref: "#/components/schemas/Refund" } } } }, default: { $ref: "#/components/responses/Error" } } }
+  /refunds/{id}/send:
+    post:
+      summary: Send a due refund (moves testnet USDC; once only)
+      parameters: [{ name: id, in: path, required: true, schema: { type: string } }, { $ref: "#/components/parameters/IdempotencyKey" }]
+      requestBody: { content: { application/json: { schema: { type: object, properties: { acknowledge_testnet: { type: boolean } } } } } }
+      responses: { "200": { description: The refund after sending, content: { application/json: { schema: { $ref: "#/components/schemas/Refund" } } } }, default: { $ref: "#/components/responses/Error" } }
+  /webhook_endpoints:
+    get: { summary: List webhook endpoints, parameters: [{ $ref: "#/components/parameters/Limit" }, { $ref: "#/components/parameters/Cursor" }], responses: { "200": { description: A page of endpoints, content: { application/json: { schema: { $ref: "#/components/schemas/List" } } } }, default: { $ref: "#/components/responses/Error" } } }
+    post:
+      summary: Create a webhook endpoint (the signing secret is in the reply, once)
+      parameters: [{ $ref: "#/components/parameters/IdempotencyKey" }]
+      requestBody: { required: true, content: { application/json: { schema: { type: object, required: [url], properties: { url: { type: string, format: uri, description: public https URL }, events: { type: array, items: { type: string }, description: "event types; empty or omitted = all" } } } } } }
+      responses: { "201": { description: Created, content: { application/json: { schema: { type: object } } } }, default: { $ref: "#/components/responses/Error" } }
+  /webhook_endpoints/{id}/disable:
+    post: { summary: Stop sending to an endpoint, parameters: [{ name: id, in: path, required: true, schema: { type: string } }], responses: { "200": { description: The endpoint, content: { application/json: { schema: { type: object } } } }, default: { $ref: "#/components/responses/Error" } } }
+  /events:
+    get: { summary: List events raised for you, parameters: [{ $ref: "#/components/parameters/Limit" }, { $ref: "#/components/parameters/Cursor" }, { name: type, in: query, schema: { type: string } }], responses: { "200": { description: A page of events, content: { application/json: { schema: { $ref: "#/components/schemas/List" } } } }, default: { $ref: "#/components/responses/Error" } } }
+  /events/{id}:
+    get: { summary: Get an event, parameters: [{ name: id, in: path, required: true, schema: { type: string } }], responses: { "200": { description: The event, content: { application/json: { schema: { type: object } } } }, default: { $ref: "#/components/responses/Error" } } }
+  /webhook_deliveries:
+    get: { summary: The delivery log, parameters: [{ $ref: "#/components/parameters/Limit" }, { $ref: "#/components/parameters/Cursor" }, { name: status, in: query, schema: { type: string, enum: [pending, delivered, failed] } }], responses: { "200": { description: A page of deliveries, content: { application/json: { schema: { $ref: "#/components/schemas/List" } } } }, default: { $ref: "#/components/responses/Error" } } }
+  /webhook_deliveries/{id}:
+    get: { summary: One delivery with every attempt, parameters: [{ name: id, in: path, required: true, schema: { type: string } }], responses: { "200": { description: The delivery and its attempt log, content: { application/json: { schema: { type: object } } } }, default: { $ref: "#/components/responses/Error" } } }
+  /webhook_deliveries/{id}/resend:
+    post: { summary: Queue a delivery again now (same event id and body), parameters: [{ name: id, in: path, required: true, schema: { type: string } }, { $ref: "#/components/parameters/IdempotencyKey" }], responses: { "200": { description: The delivery, now pending, content: { application/json: { schema: { type: object } } } }, default: { $ref: "#/components/responses/Error" } } }

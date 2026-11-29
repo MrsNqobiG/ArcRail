@@ -76,3 +76,18 @@ test("fresh start twice on the same day: the second archive gets a time stamp, b
   assert.deepEqual(listArchives(dir).map((a) => a.stamp).sort(), ["2026-11-28", "2026-11-28T101010Z"]);
   assert.ok(readArchive(dir, second));
 });
+
+test("archiving writes the live books it is given, even when no books file exists on disk", async () => {
+  const { mkdtempSync, readFileSync, rmSync } = await import("node:fs");
+  const { tmpdir } = await import("node:os");
+  const { join } = await import("node:path");
+  const { emptyBooks } = await import("./books.ts");
+  const { archiveData } = await import("./archive.server.ts");
+  const dir = mkdtempSync(join(tmpdir(), "arch-live-"));
+  const live = emptyBooks("0x" + "2".repeat(40));
+  live.contacts.push({ id: "c_live", name: "Live", kind: "customer" });
+  const out = archiveData(dir, "2030-01-01", live);
+  assert.deepEqual(out.files, ["poc-books.json"]);
+  assert.equal(JSON.parse(readFileSync(join(out.dir, "poc-books.json"), "utf8")).contacts[0].id, "c_live");
+  rmSync(dir, { recursive: true, force: true });
+});

@@ -2,7 +2,7 @@
  * Archived books: copies of the merchant books and the engine's journal, kept under <data>/archive/<stamp>/ and
  * readable afterwards. Archiving only ever copies; nothing is moved, overwritten or deleted.
  */
-import { copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync } from "node:fs";
+import { copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import type { Books } from "./books.ts";
 
@@ -17,13 +17,15 @@ export function archiveStamp(now: Date, existing: string[]): string {
   return now.toISOString().replace(/[-:]/g, "").replace(/\.\d+Z$/, "Z").replace(/^(\d{4})(\d{2})(\d{2})/, "$1-$2-$3");
 }
 
-export function archiveData(dataDir: string, stamp: string): { dir: string; files: string[] } {
+/** `books`: the live books (they may live in the database, not on disk); they are written as poc-books.json. */
+export function archiveData(dataDir: string, stamp: string, books?: Books): { dir: string; files: string[] } {
   if (!STAMP.test(stamp)) throw new Error(`Not an archive stamp: ${stamp}`);
   const dir = join(dataDir, "archive", stamp);
   if (existsSync(dir)) throw new Error(`Archive ${stamp} already exists; it is never overwritten`);
   mkdirSync(dir, { recursive: true });
   const files: string[] = [];
   for (const f of FILES) {
+    if (f === "poc-books.json" && books) { writeFileSync(join(dir, f), JSON.stringify(books, null, 1)); files.push(f); continue; }
     if (!existsSync(join(dataDir, f))) continue;
     copyFileSync(join(dataDir, f), join(dir, f));
     files.push(f);

@@ -1,66 +1,102 @@
 /**
- * Persists the books as JSON beside the desk's journal (.data/poc-books.json). One writer at a time.
- * On a view-only copy (hosted demo, read-only disk) the books live in memory only and nothing is written.
+ * The merchant books store. With DATABASE_URL set the books live in Postgres (Neon); without it, in
+ * .data/poc-books.json as before. Either way: one writer at a time per merchant, and the engine journal
+ * is mirrored into the database. On a view-only copy (hosted demo) the books live in memory only.
  */
-import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { sharedDb } from "../db/db.server.ts";
 import { DATA_DIR, VIEW_ONLY, addresses } from "../arcrail/keystore.server.ts";
 import {
-  approvePurchase, approveSales, createPurchase, createSales, emptyBooks, migrateBooks, outstanding, post, recordBillPayment, type Books,
+  approvePurchase, approveSales, createPurchase, createSales, emptyBooks, outstanding, post, recordBillPayment, type Books,
 } from "./books.ts";
 import { usdc } from "./money.ts";
 import { archiveData, freshStartBlocker, listArchives, readArchive } from "./archive.server.ts";
+import { createStore, DEFAULT_MERCHANT } from "./storecore.ts";
+import { filePersistence } from "./storefile.server.ts";
+import { pgPersistence, reconcileJournal } from "./storepg.server.ts";
+import { scanEvents, startWebhookWorker } from "../db/webhooks.server.ts";
+import { snapshot, type Snapshot } from "./webhooks.ts";
+import { exportDb, exportFiles, startDailyBackup } from "../db/backup.server.ts";
 
-const FILE = join(DATA_DIR, "poc-books.json");
-let cache: Books | null = null;
-let chain: Promise<unknown> = Promise.resolve();
+const dbp = VIEW_ONLY ? null : sharedDb();
+const store = createStore(
+  dbp ? pgPersistence(() => dbp) : filePersistence(DATA_DIR, VIEW_ONLY),
+  // Only the default merchant gets the demo history; every other merchant starts empty.
+  (id) => (id === DEFAULT_MERCHANT ? seed(emptyBooks(addresses().receiver)) : emptyBooks(addresses().receiver)),
+  {
+    remote: !!dbp,
+    // Webhook events are raised from every saved change, whichever door it came through (API, sync, pay page).
+    observe: dbp ? { snap: snapshot, changed: async (id, before, b) => { await scanEvents(await dbp, id, b, before as Snapshot); } } : undefined,
+  },
+);
 
-export function load(): Books {
-  if (cache) return cache;
-  if (!VIEW_ONLY && existsSync(FILE)) cache = migrateBooks(JSON.parse(readFileSync(FILE, "utf8")) as Books);
-  else { cache = seed(emptyBooks(addresses().receiver)); save(cache); }
-  return cache;
+let journalWork: Promise<unknown> = Promise.resolve();
+/** Copy the engine journal into the database (or rebuild the file from it). Never blocks or fails a change. */
+function syncJournal(): Promise<unknown> {
+  if (!dbp) return journalWork;
+  journalWork = journalWork.then(async () => { try { await reconcileJournal(await dbp, join(DATA_DIR, "journal.jsonl"), DEFAULT_MERCHANT); } catch (e) { console.error("journal sync:", e instanceof Error ? e.message : e); } });
+  return journalWork;
 }
-function save(b: Books) {
-  if (VIEW_ONLY) return;
-  mkdirSync(DATA_DIR, { recursive: true });
-  writeFileSync(FILE + ".tmp", JSON.stringify(b, null, 1));
-  renameSync(FILE + ".tmp", FILE);
+let startup: Promise<void> | null = null;
+/** Once per process: get the journal back from the database before anything is signed, and start the daily backup. A failure is retried by the next request. */
+function start(): Promise<void> {
+  startup ??= (async () => {
+    if (dbp) {
+      await reconcileJournal(await dbp, join(DATA_DIR, "journal.jsonl"), DEFAULT_MERCHANT);
+      startWebhookWorker(await dbp, (e) => console.error("webhook worker:", e instanceof Error ? e.message : e));
+    }
+    if (!VIEW_ONLY) startDailyBackup(DATA_DIR, async () => (dbp ? exportDb(await dbp) : exportFiles(DATA_DIR)), (e) => console.error("daily backup:", e instanceof Error ? e.message : e));
+  })().catch((e) => { startup = null; throw e; });
+  return startup;
 }
+/** Await at the start of a request: loads (or refreshes) the books. Throws, refusing the request, if the journal could not be reconciled. */
+export async function ready(merchantId = DEFAULT_MERCHANT): Promise<void> {
+  await start();
+  await store.ready(merchantId);
+}
+export const load = (merchantId = DEFAULT_MERCHANT): Books => store.load(merchantId);
 /** Save now, inside a change: the write-ahead point before a payout is handed to the engine. */
-export function persist(b: Books) { save(b); }
+export const persist = (b: Books): Promise<void> => store.persist(b);
 /** Run a change with exclusive access, then persist. */
-export function mutate<T>(fn: (b: Books) => T | Promise<T>): Promise<T> {
-  const run = chain.then(async () => { const b = load(); const out = await fn(b); save(b); return out; });
-  chain = run.catch(() => undefined);
+export function mutate<T>(fn: (b: Books) => T | Promise<T>, merchantId = DEFAULT_MERCHANT): Promise<T> {
+  const run = store.mutate(fn, merchantId);
+  void run.then(() => syncJournal(), () => syncJournal());
   return run;
 }
 /**
  * Fresh demo books on the current collection wallet (the Circle receiver), after copying the old books and the engine
- * journal into archive/<stamp>. Runs on the same single-writer chain as every change. The live journal stays in place.
+ * journal into archive/<stamp>. Runs on the same single-writer queue as every change. The live journal stays in place.
  */
 export function startFreshBooks(stamp: string): Promise<{ archived: { dir: string; files: string[] }; collectionWallet: string }> {
-  const run = chain.then(() => {
-    const b = load();
+  return store.exclusive((b, replace) => {
     const receiver = addresses().receiver;
     const why = freshStartBlocker(b, receiver);
     if (why) throw new Error(why);
-    const archived = archiveData(DATA_DIR, stamp);
-    cache = seed(emptyBooks(receiver));
-    save(cache);
-    return { archived, collectionWallet: cache.org.collectionWallet };
+    const archived = archiveData(DATA_DIR, stamp, b); // the live books, wherever they are stored
+    const next = seed(emptyBooks(receiver));
+    replace(next);
+    return { archived, collectionWallet: next.org.collectionWallet };
   });
-  chain = run.catch(() => undefined);
-  return run;
+}
+/**
+ * A handle on ONE merchant's books. Merchant-facing callers (the API) work through their own handle, so they cannot
+ * name another merchant's books. Several merchants need the database; the file store serves only the default.
+ */
+export function merchantBooks(merchantId: string) {
+  if (!dbp && merchantId !== DEFAULT_MERCHANT) throw new Error("Several merchants need DATABASE_URL.");
+  return {
+    merchantId,
+    ready: () => ready(merchantId),
+    load: () => load(merchantId),
+    mutate: <T>(fn: (b: Books) => T | Promise<T>) => mutate(fn, merchantId),
+  };
 }
 export const archives = () => listArchives(DATA_DIR);
 export const archivedBooks = (stamp: string) => readArchive(DATA_DIR, stamp);
 
-/** Reset on the same single-writer chain, so a change in flight cannot save old books over the new ones. */
+/** Reset on the same single-writer queue, so a change in flight cannot save old books over the new ones. */
 export function resetBooks(): Promise<Books> {
-  const run = chain.then(() => { cache = seed(emptyBooks(addresses().receiver)); save(cache); return cache; });
-  chain = run.catch(() => undefined);
-  return run;
+  return store.exclusive((_b, replace) => { const next = seed(emptyBooks(addresses().receiver)); replace(next); return next; });
 }
 
 const day = (offset: number) => new Date(Date.now() + offset * 864e5).toISOString().slice(0, 10);

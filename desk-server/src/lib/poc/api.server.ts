@@ -26,7 +26,7 @@ import {
 } from "./books.ts";
 import { aged, balanceSheet, cashSummary, dashboard, trialBalance, vat201 } from "./reports.ts";
 import { archiveStamp } from "./archive.server.ts";
-import { archivedBooks, archives, load, mutate, persist, resetBooks, startFreshBooks } from "./store.server.ts";
+import { archivedBooks, archives, load, mutate, persist, ready, resetBooks, startFreshBooks } from "./store.server.ts";
 import { networkStatus, onChainBalance, syncWallet } from "./chain.server.ts";
 import { MICRO, usdc, w } from "./money.ts";
 import { screener } from "./compliance.server.ts";
@@ -145,7 +145,7 @@ async function settleQueued(b: Books, ack: boolean, receiptTx?: string): Promise
     for (let attempt = 0; attempt < 4 && st.status === "queued"; attempt++) {
       // Write-ahead: the books say "sending" on disk before the engine can sign, so a cut-off request never re-queues it.
       beginSettlement(b, st.id, nextSettlementRequestId(st));
-      persist(b);
+      await persist(b);
       const r = await sendTestnet({ from: "receiver", amount: formatUsdc(w(st.net)), requestId: st.requestId!, ack });
       if (r.ok && r.settlement) recordSettlement(b, st.id, r.settlement.txHash);
       else if (needsNewAttempt(r)) markSettlementRefused(b, st.id, `The payout transfer ended ${r.code?.toLowerCase()}.`, true);
@@ -167,7 +167,7 @@ async function settleBatches(b: Books, ack: boolean, all = false, now = new Date
     if (short) { refuseBatch(b, x.id, short); continue; }
     for (let attempt = 0; attempt < 4 && x.status === "open"; attempt++) {
       beginBatch(b, x.id, nextBatchRequestId(x), now);
-      persist(b);
+      await persist(b);
       const r = await sendTestnet({ from: "receiver", amount: formatUsdc(w(x.net)), requestId: x.requestId!, ack });
       if (r.ok && r.settlement) recordBatch(b, x.id, r.settlement.txHash);
       else if (needsNewAttempt(r)) refuseBatch(b, x.id, `The batch transfer ended ${r.code?.toLowerCase()}.`, true);
@@ -230,7 +230,7 @@ async function transferToCollection(b: Books, body: Body) {
   const free = operatingAvailable(balance(b, "1020"), await onChainBalance(addresses().desk));
   if (amount > free) return { refused: { code: "OPERATING_FUNDS", stage: "policy", detail: `Not enough in the merchant's operating wallet: ${formatUsdc(free)} USDC available, ${formatUsdc(amount)} needed. Nothing was signed.` } };
   const t = beginTransfer(b, { requestId, amount, memo, ...(body.kind === "float" ? { kind: "float" as const } : {}) });
-  persist(b);
+  await persist(b);
   const r = await sendTestnet({ from: "desk", amount: formatUsdc(amount), requestId, ack: body.ack === true });
   if (r.ok && r.settlement) recordTransfer(b, t.id, r.settlement.txHash, new Date(), r.settlement.gasUsdc ? usdc(r.settlement.gasUsdc) : undefined);
   else refuseTransfer(b, t.id, capMessage(refusalOf(r), { amountWei: amount }).text);
@@ -247,7 +247,7 @@ async function refundDuplicate(b: Books, id: string, ack: boolean) {
   const step = refundStep(r);
   if (step !== "send") return { refund: r, sent: false, note: step === "done" ? "Already refunded." : "A refund for this payout is in flight; it was not sent again." };
   beginRefund(b, r.id, nextRefundRequestId(r));
-  persist(b);
+  await persist(b);
   const res = await sendTestnet({ from: "desk", amount: formatUsdc(w(r.amount)), requestId: r.requestId!, ack });
   if (res.ok && res.settlement) recordRefund(b, r.id, res.settlement.txHash);
   else markRefundRefused(b, r.id, needsNewAttempt(res) ? `The refund transfer ended ${res.code?.toLowerCase()}.` : capMessage(refusalOf(res), { amountWei: w(r.amount) }).text, needsNewAttempt(res));
@@ -435,7 +435,7 @@ async function act(body: Body) {
       case "payout.instant": {
         await refreshGasQuote(b);
         const st = instantPayout(b, s(body.id), usdc(s(body.price)));
-        persist(b);
+        await persist(b);
         const [sent] = await settleQueued(b, body.ack === true, st.receiptTx);
         return sent ?? st;
       }
@@ -465,6 +465,7 @@ export async function handlePocApi(request: Request): Promise<Response> {
   const url = new URL(request.url);
   const route = url.pathname.split("/").filter(Boolean).slice(2);
   try {
+    await ready();
     if (request.method === "GET") {
       if (route[0] === "public-invoice") { try { return json(publicInvoice(load(), route[1] ?? "")); } catch { return json({ error: "No such invoice" }, 404); } } // public, read-only: one invoice's printable fields
       const b = load();
@@ -541,3 +542,10 @@ export async function handlePocApi(request: Request): Promise<Response> {
     return json({ error: scrub(e instanceof Error ? e.message : "Failed") }, 422);
   }
 }
+
+/** The engine as the merchant API (/api/v1) uses it: the same sends, with the same write-ahead and never-twice rules. */
+export const v1Engine = {
+  prepare(b: Books) { enableSettlement(b, addresses().desk); enableFiat(b); },
+  async settleQueued(b: Books, ack: boolean) { await refreshGasQuote(b); return settleQueued(b, ack); },
+  refundDuplicate,
+};
