@@ -114,6 +114,7 @@ export const backoffSec = (attempt: number) => Math.min(30 * 2 ** Math.max(0, at
 /* ── endpoint URLs ── */
 /** True for loopback, private, link-local, CGNAT, unspecified, ULA and IPv4-mapped addresses (literal IPs only). */
 export function isPrivateIp(host: string): boolean {
+  if (host.includes(":")) { try { host = new URL(`http://[${host}]`).hostname.slice(1, -1); } catch { return true; } } // canonical form: ::ffff:7f00:1, 0:0:0:0:0:0:0:1 ...
   const v4 = /^(\d+)\.(\d+)\.(\d+)\.(\d+)$/.exec(host);
   if (v4) { const a = Number(v4[1]), b = Number(v4[2]); return a === 10 || a === 127 || a === 0 || a >= 224 || (a === 172 && b >= 16 && b <= 31) || (a === 192 && b === 168) || (a === 169 && b === 254) || (a === 100 && b >= 64 && b <= 127); }
   return host.includes(":") && /^(::|fc|fd|fe8|fe9|fea|feb|::ffff:)/.test(host);

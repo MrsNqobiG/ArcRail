@@ -392,6 +392,8 @@ export const PARTS: readonly Part[] = [
       "src/routes/api/v1/$.ts",
       "src/lib/poc/webhooks.ts",
       "src/lib/poc/webhooks.test.ts",
+      "src/lib/poc/pinnedfetch.server.ts",
+      "src/lib/poc/pinnedfetch.test.ts",
       "src/lib/db/webhooks.server.ts",
       "scripts/api-key.ts",
       "scripts/db-import.ts",

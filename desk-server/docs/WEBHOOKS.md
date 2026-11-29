@@ -68,4 +68,4 @@ The same function is in this repo as `verifySignature` in `src/lib/poc/webhooks.
 ## Limits to know
 
 - Delivery is at least once and not strictly ordered. Handle duplicates by `event.id`, and fetch the resource if order matters.
-- Endpoint addresses are checked when set, and the hostname is resolved and refused if any address is private at each send. The connection is not pinned to the checked address, so a rapid DNS rebind between check and connect is not fully excluded; delivery errors are logged as generic reasons only.
+- Endpoint addresses are checked when set. At each send the hostname is resolved once, every address is checked (IPv4, IPv6, mapped, link-local, CGNAT), and the socket connects only to that vetted address while the request keeps its own Host and TLS name, so DNS rebinding cannot swap it. Redirects are not followed; delivery errors are logged as generic reasons only.

@@ -4,12 +4,11 @@
  * events or deliveries.
  */
 import { randomBytes } from "node:crypto";
-import { lookup } from "node:dns/promises";
 import type { Books } from "../poc/books.ts";
-import { EVENT_TYPES, MAX_ATTEMPTS, backoffSec, checkEndpointUrl, isPrivateIp, envelope, raise, signatureHeader, snapshot, type Snapshot } from "../poc/webhooks.ts";
+import { EVENT_TYPES, MAX_ATTEMPTS, backoffSec, checkEndpointUrl, envelope, raise, signatureHeader, snapshot, type Snapshot } from "../poc/webhooks.ts";
+import { BlockedError, pinnedFetch, type Resolver } from "../poc/pinnedfetch.server.ts";
 import type { Db } from "./db.server.ts";
 
-class BlockedError extends Error {}
 const rid = (p: string) => `${p}_${randomBytes(8).toString("hex")}`;
 
 export interface Endpoint { id: string; url: string; events: string[]; active: boolean; created_at: string }
@@ -57,14 +56,13 @@ export async function scanEvents(db: Db, merchantId: string, books: Books, befor
 }
 
 /* ── delivery ── */
-export interface DeliverOptions { fetchFn?: typeof fetch; now?: Date; limit?: number; timeoutMs?: number; /** resolve a hostname to addresses; defaults to real DNS (skipped when a test injects fetchFn) */ resolve?: (host: string) => Promise<string[]> }
+export interface DeliverOptions { fetchFn?: typeof fetch; now?: Date; limit?: number; timeoutMs?: number; /** resolver for the pinned sender (tests); defaults to real DNS */ resolve?: Resolver }
 interface Claimed { id: string; attempts: number; url: string; secret: string; active: boolean; payload: unknown; event_id: string; merchant_id: string }
 
 /** Deliver what is due: claim a batch (a short lease, so another instance skips it), send outside any transaction, record the result. */
 export async function deliverDue(db: Db, opts: DeliverOptions = {}): Promise<{ delivered: number; failed: number; retrying: number }> {
-  const fetchFn = opts.fetchFn ?? fetch;
+  const fetchFn = opts.fetchFn ?? pinnedFetch(opts.resolve);
   const now = opts.now ?? new Date();
-  const resolve = opts.resolve ?? (opts.fetchFn ? null : async (h: string) => (await lookup(h, { all: true })).map((a) => a.address));
   const claimed = await db.tx(async (q) => {
     const ids = (await q.query<{ id: string }>("SELECT id FROM webhook_deliveries WHERE status = 'pending' AND next_attempt_at <= $1::timestamptz ORDER BY next_attempt_at LIMIT $2 FOR UPDATE SKIP LOCKED", [now.toISOString(), opts.limit ?? 10])).rows.map((r) => r.id);
     const out: Claimed[] = [];
@@ -87,8 +85,7 @@ export async function deliverDue(db: Db, opts: DeliverOptions = {}): Promise<{ d
     if (!c.active) error = "endpoint disabled";
     else {
       try {
-        const host = checkEndpointUrl(c.url).hostname.replace(/^\[|\]$/g, "");
-        if (resolve) for (const ip of await resolve(host)) if (isPrivateIp(ip)) throw new BlockedError(); // a public name that points inside is refused
+        checkEndpointUrl(c.url); // the connection itself is pinned to one vetted address (pinnedfetch.server.ts)
         const r = await fetchFn(c.url, {
           method: "POST", redirect: "manual", signal: AbortSignal.timeout(opts.timeoutMs ?? 10_000),
           headers: { "content-type": "application/json", "user-agent": "ArcRail-Webhooks/1", "arcrail-event-id": c.event_id, "arcrail-signature": signatureHeader(c.secret, t, body) },
@@ -96,7 +93,7 @@ export async function deliverDue(db: Db, opts: DeliverOptions = {}): Promise<{ d
         });
         code = r.status;
         if (r.status < 200 || r.status >= 300) error = `HTTP ${r.status}`;
-      } catch (e) { error = e instanceof BlockedError ? "address not allowed" : e instanceof Error && (e.name === "TimeoutError" || e.name === "AbortError") ? "timeout" : "connection failed"; } // generic categories only: raw network errors would let a merchant probe internal hosts
+      } catch (e) { error = (e as { code?: string }).code === "ARC_BLOCKED" ? "address not allowed" : e instanceof Error && (e.name === "TimeoutError" || e.name === "AbortError") ? "timeout" : "connection failed"; } // generic categories only: raw network errors would let a merchant probe internal hosts
     }
     const ok = error === null;
     const dead = !ok && (!c.active || c.attempts >= MAX_ATTEMPTS);

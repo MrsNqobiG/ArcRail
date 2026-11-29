@@ -220,9 +220,7 @@ test("delivery refuses a public-looking name that resolves to a private address,
   await call(key, "POST", "/webhook_endpoints", { url: URL_A });
   const c = (await call(key, "POST", "/customers", { name: "K" })).body.id;
   await call(key, "POST", "/invoices", { customer_id: c, due_date: "2030-01-31", lines: [{ description: "c", unit_price: "1.00" }] });
-  const f = fakeFetch([200]);
-  await deliverDue(db, { fetchFn: f.fn, resolve: async () => ["10.0.0.7"] });
-  assert.equal(f.seen.length, 0, "nothing was sent");
+  await deliverDue(db, { resolve: async () => ["10.0.0.7"] }); // the real pinned sender: refused at connect, nothing is sent
   const [d] = await listDeliveries(db, "default");
   assert.equal(d!.last_error, "address not allowed");
   await db.close();
