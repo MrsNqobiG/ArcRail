@@ -1,0 +1,19 @@
+{
+  "name": "arcrail-kit-app",
+  "version": "0.1.0",
+  "description": "ArcRail rebuilt on Circle App Kit. Arc testnet only (chain 5042002). Resolves dependencies from the desk's node_modules one folder up.",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "vite dev",
+    "build": "vite build",
+    "start": "node .output/server/index.mjs",
+    "typecheck": "tsc --noEmit",
+    "lint": "eslint .",
+    "test": "node --test \"src/**/*.test.ts\"",
+    "check": "npm run typecheck && npm run lint && npm test"
+  },
+  "devDependencies": {
+    "solc": "^0.8.30"
+  }
+}

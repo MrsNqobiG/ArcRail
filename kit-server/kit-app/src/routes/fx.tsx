@@ -1,0 +1,208 @@
+import { createFileRoute, Link } from "@tanstack/react-router";
+import { useEffect, useState, type FormEvent } from "react";
+import { call, useLoad, useMoneyAction } from "../call.ts";
+import { feeRows, showUsdc } from "../core/format.ts";
+import type { MoneyAction } from "../core/state.ts";
+import { Button, Card, Choice, Field, Notice, Pill, Rows, Shell, Steps } from "../ui.tsx";
+
+export const Route = createFileRoute("/fx")({ component: Fx });
+
+type Fee = { label: string; token: string; amount: string | null };
+interface View {
+  address: string | null;
+  walletProblem: string | null;
+  usdcWei: string | null;
+  eurcWei: string | null;
+  feeBps: number;
+  quoteSeconds: number;
+  providers: { id: string; label: string; ready: boolean; needs: string | null }[];
+}
+type Quote =
+  | { ok: true; id: string; sell: string; buy: string; amount: string; wei: string; estimatedOut: string; minOut: string; fees: Fee[]; pricedBy: string; rate: string | null; feeBps: number; seconds: number }
+  | { ok: false; message: string };
+type Good = Extract<Quote, { ok: true }>;
+type Result = { ok: true; action: MoneyAction } | { ok: false; message: string };
+
+const NAME: Record<string, string> = { USDC: "US dollars (USDC)", EURC: "euros (EURC)" };
+
+function Fx() {
+  const { data, error: loadError, reload } = useLoad<View>("fxView", {}, 20000);
+  const [sell, setSell] = useState<"USDC" | "EURC">("USDC");
+  const [amount, setAmount] = useState("");
+  const [asking, setAsking] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [quote, setQuote] = useState<{ q: Good; gotAt: number } | null>(null);
+  const [left, setLeft] = useState(0);
+  const [done, setDone] = useState<MoneyAction | null>(null);
+  const { steps, busy, run } = useMoneyAction<Result>();
+  const buy = sell === "USDC" ? "EURC" : "USDC";
+
+  // The countdown. When it reaches zero the quote can no longer be used; the server refuses it too.
+  useEffect(() => {
+    if (!quote) return;
+    const tick = () => setLeft(Math.max(0, Math.ceil((quote.q.seconds * 1000 - (Date.now() - quote.gotAt)) / 1000)));
+    tick();
+    const t = setInterval(tick, 250);
+    return () => clearInterval(t);
+  }, [quote]);
+
+  async function ask(e?: FormEvent) {
+    e?.preventDefault();
+    setAsking(true);
+    setError(null);
+    setDone(null);
+    setQuote(null);
+    try {
+      const q = await call<Quote>("fxQuote", { sell, buy, amount });
+      if (q.ok) setQuote({ q, gotAt: Date.now() });
+      else setError(q.message);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Something went wrong.");
+    } finally {
+      setAsking(false);
+    }
+  }
+  async function confirm() {
+    if (!quote || left <= 0) return;
+    setError(null);
+    try {
+      const r = await run("fxConfirm", { id: quote.q.id });
+      setQuote(null);
+      if (r.ok) setDone(r.action);
+      else setError(r.message);
+      reload();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Something went wrong.");
+    }
+  }
+
+  const q = quote?.q;
+  const expired = !!quote && left <= 0 && !busy;
+  const stablefx = data?.providers.find((p) => !p.ready);
+  return (
+    <Shell>
+      <h1 className="mb-2 font-display text-3xl font-semibold">FX</h1>
+      <p className="mb-5 text-sm text-mist">Change US dollars to euros, or back. You see a price first; it is held for {data?.quoteSeconds ?? 30} seconds.</p>
+      {loadError && <Notice tone="bad">{loadError}</Notice>}
+      {data?.walletProblem && <Notice tone="warn">{data.walletProblem}</Notice>}
+      <div className="space-y-5">
+        {data && (
+          <section className="grid gap-3 sm:grid-cols-2">
+            <div className="rounded-panel border border-border bg-night p-5">
+              <p className="text-sm text-mist">US dollars</p>
+              <p className="mt-1 font-display text-3xl font-semibold tracking-tight">
+                {showUsdc(data.usdcWei)} <span className="text-base text-mist">USDC</span>
+              </p>
+            </div>
+            <div className="rounded-panel border border-border bg-night p-5">
+              <p className="text-sm text-mist">Euros</p>
+              <p className="mt-1 font-display text-3xl font-semibold tracking-tight">
+                {showUsdc(data.eurcWei)} <span className="text-base text-mist">EURC</span>
+              </p>
+            </div>
+          </section>
+        )}
+
+        {done ? (
+          <Card>
+            <div className="space-y-4">
+              <div className="flex items-center gap-3">
+                <Pill status={done.status} />
+                <span className="text-lg">
+                  {showUsdc(done.wei)} {done.tokenIn} to {done.tokenOut}
+                </span>
+              </div>
+              <Steps steps={steps} />
+              {done.status === "done" && <Notice tone="good">Converted. You received {done.amountOut ?? "the amount shown on Arc"} {done.tokenOut}.</Notice>}
+              {done.status === "failed" && <Notice tone="bad">Not converted: {done.reason}</Notice>}
+              {done.status === "checking" && <Notice tone="warn">We are not sure this went through. Check your balances before trying again. {done.reason}</Notice>}
+              <div className="flex flex-wrap gap-3">
+                {done.explorerUrl && (
+                  <a href={done.explorerUrl} target="_blank" rel="noreferrer">
+                    <Button quiet>See it on Arc</Button>
+                  </a>
+                )}
+                <Button onClick={() => setDone(null)}>New conversion</Button>
+                <Link to="/">
+                  <Button quiet>Home</Button>
+                </Link>
+              </div>
+            </div>
+          </Card>
+        ) : q ? (
+          <Card title="Your quote">
+            <div className="mb-4 flex items-center justify-between gap-3">
+              <span className="rounded-full bg-dusk px-3 py-1 text-xs text-mist">{q.pricedBy}</span>
+              <span className={`text-sm tabular-nums ${expired ? "text-alert" : left <= 10 ? "text-ember" : "text-sky"}`} role="timer" aria-live="off">
+                {expired ? "Quote ran out" : `Held for ${left} s`}
+              </span>
+            </div>
+            <div className="mb-4 h-1.5 overflow-hidden rounded-full bg-dusk" aria-hidden>
+              <div className={`h-full rounded-full ${left <= 10 ? "bg-ember" : "bg-sky"}`} style={{ width: `${Math.min(100, (left / q.seconds) * 100)}%` }} />
+            </div>
+            <Rows
+              rows={[
+                ["You sell", <span className="text-lg">{q.amount} {q.sell}</span>],
+                ["Rate", q.rate ? `1 ${q.sell} = ${q.rate} ${q.buy}` : "unknown"],
+                ["You get about", <span className="text-lg">{q.estimatedOut} {q.buy}</span>],
+                ["At the least", `${q.minOut} ${q.buy}`],
+                ...feeRows(q.fees),
+                ["ArcRail FX fee", q.feeBps === 0 ? "None (switched off on the test network)" : `${(q.feeBps / 100).toFixed(2)}%`],
+              ]}
+            />
+            {busy && (
+              <div className="mt-4">
+                <Steps steps={steps} />
+              </div>
+            )}
+            {expired && (
+              <div className="mt-4">
+                <Notice tone="warn">This price has run out, so it can no longer be used. Ask for a new quote.</Notice>
+              </div>
+            )}
+            {error && (
+              <div className="mt-4">
+                <Notice tone="bad">{error}</Notice>
+              </div>
+            )}
+            <div className="mt-5 flex flex-wrap gap-3">
+              {expired ? (
+                <Button onClick={() => ask()} disabled={asking}>
+                  {asking ? "Asking…" : "Get a new quote"}
+                </Button>
+              ) : (
+                <Button onClick={confirm} disabled={busy || left <= 0}>
+                  {busy ? "Converting…" : "Convert now"}
+                </Button>
+              )}
+              <Button quiet onClick={() => setQuote(null)} disabled={busy}>
+                Back
+              </Button>
+            </div>
+            <p className="mt-3 text-xs text-haze">The price can move a little before it settles; you never get less than "At the least". The same limits apply as everywhere: 1 USDC each, 5 USDC per hour.</p>
+          </Card>
+        ) : (
+          <Card>
+            <form onSubmit={ask} className="space-y-4">
+              <Choice label="What to sell" value={sell} onChange={setSell} options={[["USDC", "Dollars to euros"], ["EURC", "Euros to dollars"]]} />
+              <Field id="fx-amount" label={`Amount of ${NAME[sell]} to sell`} inputMode="decimal" placeholder="0.10" value={amount} onChange={(e) => setAmount(e.target.value)} required />
+              {error && <Notice tone="bad">{error}</Notice>}
+              <Button type="submit" disabled={asking}>
+                {asking ? "Asking for a price…" : "Get a quote"}
+              </Button>
+            </form>
+          </Card>
+        )}
+
+        {stablefx && (
+          <Card title="Who prices this">
+            <p className="text-sm text-mist">Today every FX quote here is priced by App Kit swap, and each quote says so.</p>
+            <p className="mt-2 text-sm text-mist">
+              {stablefx.label} is a separate Circle product for vetted institutions. It is not switched on: {stablefx.needs}.
+            </p>
+          </Card>
+        )}
+      </div>
+    </Shell>
+  );
+}
