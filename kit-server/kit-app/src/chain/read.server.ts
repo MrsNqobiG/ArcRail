@@ -8,6 +8,7 @@ import type { Incoming } from "../core/state.ts";
 import { ARC_EXPLORER, ARC_RPCS, arcTestnet, MEMO_CONTRACT, NATIVE_USDC_EMITTER, USDC_ERC20 } from "../shared/desk.ts";
 import { sentFees, type SentFee } from "../core/fees.ts";
 import { ownNode } from "../core/arc.ts";
+import { firstAnswer } from "../core/anynode.ts";
 import { AGENT_IDENTITY, AGENT_JOBS, IDENTITY_ABI, JOBS_ABI } from "../core/calls.ts";
 import { parseEventLogs } from "viem";
 import { OWN_ABI, type Template } from "../core/templates.ts";
@@ -21,6 +22,12 @@ const make = () => createPublicClient({ chain: arcTestnet, transport: fallback(n
 let made: ReturnType<typeof make> | undefined;
 /** Built on first use, so a node set in the settings file is seen even though that file is read after this one loads. */
 const client = new Proxy({} as ReturnType<typeof make>, { get: (_t, k) => Reflect.get((made ??= make()), k) });
+/** One client per node, for reads some nodes refuse (wide log searches): each node is asked in turn (core/anynode.ts). */
+const makeOne = (url: string) => createPublicClient({ chain: arcTestnet, transport: http(url, { timeout: 8000 }) });
+let perNode: ReturnType<typeof makeOne>[] | undefined;
+const eachNode = () => (perNode ??= nodes().map(makeOne));
+type LogsArgs = Parameters<ReturnType<typeof make>["getLogs"]>[0];
+const logsAnyNode = (args: LogsArgs): Promise<any[]> => firstAnswer(eachNode().map((c) => () => c.getLogs(args as never) as Promise<any[]>));
 
 const TRANSFER = parseAbiItem("event Transfer(address indexed from, address indexed to, uint256 value)");
 const MEMO = parseAbiItem(
@@ -248,8 +255,8 @@ export async function hourOutflows(
   for (let start = lo; start <= latest; start += CHUNK) {
     const end = start + CHUNK - 1n > latest ? latest : start + CHUNK - 1n;
     const [usdc, euro] = await Promise.all([
-      client.getLogs({ address: NATIVE_USDC_EMITTER, event: TRANSFER, args: { from }, fromBlock: start, toBlock: end }),
-      client.getLogs({ address: eurc, event: TRANSFER, args: { from }, fromBlock: start, toBlock: end }),
+      logsAnyNode({ address: NATIVE_USDC_EMITTER, event: TRANSFER, args: { from }, fromBlock: start, toBlock: end }),
+      logsAnyNode({ address: eurc, event: TRANSFER, args: { from }, fromBlock: start, toBlock: end }),
     ]);
     for (const l of usdc) usdcWei += l.args.value ?? 0n;
     for (const l of euro) eurcUnits += l.args.value ?? 0n;
@@ -269,8 +276,8 @@ export async function incoming(
   for (let i = 0; i < maxChunks && start <= latest; i++) {
     const end = start + CHUNK - 1n > latest ? latest : start + CHUNK - 1n;
     const [transfers, memos] = await Promise.all([
-      client.getLogs({ address: NATIVE_USDC_EMITTER, event: TRANSFER, args: { to: wallet }, fromBlock: start, toBlock: end }),
-      client.getLogs({ address: MEMO_CONTRACT, event: MEMO, args: { target: USDC_ERC20 }, fromBlock: start, toBlock: end }),
+      logsAnyNode({ address: NATIVE_USDC_EMITTER, event: TRANSFER, args: { to: wallet }, fromBlock: start, toBlock: end }),
+      logsAnyNode({ address: MEMO_CONTRACT, event: MEMO, args: { target: USDC_ERC20 }, fromBlock: start, toBlock: end }),
     ]);
     const refs = new Map(memos.map((m) => [m.transactionHash, memoText(m.args.memoId!)]));
     for (const t of transfers) {
