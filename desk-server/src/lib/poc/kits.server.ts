@@ -17,6 +17,7 @@ import { generatePrivateKey, privateKeyToAccount } from "viem/accounts";
 import { DATA_DIR, VIEW_ONLY } from "@/lib/arcrail/keystore.server";
 import type { Books } from "./books.ts";
 import { BRIDGE_DESTINATIONS, fileLedger, HourWindow, KIT_DOCS, kitAmount, kitSigner, parseKitRequest, SWAP_LADDER, swapFloor } from "./kits.ts";
+import { maySign } from "../db/signerhome.server.ts";
 
 const hour = new HourWindow(fileLedger(join(DATA_DIR, "poc-kit-ledger.json")));
 const signer = () => kitSigner(process.env);
@@ -101,6 +102,7 @@ async function runKit(body: Record<string, unknown>) {
   const req = parseKitRequest(body);
   const amt = kitAmount(req.amount);
   if (req.execute && VIEW_ONLY) throw new Error("This copy is view-only: signing is off.");
+  if (req.execute) { const home = await maySign(); if (!home.ok) throw new Error(home.detail); }
   const { adapter, address, circle } = await signing();
   const k = await kit();
   // Developer-controlled wallets name their address; a private-key adapter resolves its own and rejects one.

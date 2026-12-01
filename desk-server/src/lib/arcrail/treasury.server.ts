@@ -73,6 +73,7 @@ import { verifyEvidence, type Check, type Evidence, type Verdict } from "./proof
 import { clientFor, healthyRpc } from "./rpc.ts";
 import { logDetail, plainError, transientFailure } from "./plainerror.ts";
 import { chainSpentThisHour, forgetChainSpend } from "./chaincap.server.ts";
+import { maySign } from "../db/signerhome.server.ts";
 
 const JOURNAL = join(DATA_DIR, "journal.jsonl");
 const EVIDENCE_DIR = join(DATA_DIR, "evidence");
@@ -543,6 +544,10 @@ async function run(input: SendInput & { requestId: string }, emit: Emit): Promis
     );
   }
   emit("ok", "notice", "Notice confirmed", "Valueless testnet tokens. The key is still unused.");
+
+  // One signer per wallet pair: with several copies of the desk on one database, only the named copy sends.
+  const home = await maySign();
+  if (!home.ok) return stop("policy", "NOT_SIGNER_HOME", home.detail);
 
   // A request id that is in the journal (just re-read from disk) is never signed as a new transaction.
   const prior = records.get(input.requestId);

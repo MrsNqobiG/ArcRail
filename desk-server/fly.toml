@@ -1,0 +1,31 @@
+# ArcRail test host on Fly.io: one always-on machine, one disk, one public door (the key gate). Testnet only.
+app = "arcrail-desk-test"
+primary_region = "fra" # next to the Neon database (Frankfurt)
+
+[env]
+  PORT = "8080"
+  ARC_DATA_DIR = "/data"
+  ARC_INSTANCE = "cloud"
+  ARC_SIGNER_HOME = "1"
+
+[[mounts]]
+  source = "arcrail_data"
+  destination = "/data"
+
+[http_service]
+  internal_port = 8080
+  force_https = true
+  auto_stop_machines = "off"   # the engine's lock and journal live on this one machine: never scale to zero
+  auto_start_machines = false
+  min_machines_running = 1
+
+  [[http_service.checks]]
+    method = "GET"
+    path = "/healthz"
+    interval = "30s"
+    timeout = "5s"
+    grace_period = "40s"
+
+[[vm]]
+  size = "shared-cpu-1x"
+  memory = "512mb"

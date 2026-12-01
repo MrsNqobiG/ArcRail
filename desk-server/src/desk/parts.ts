@@ -338,7 +338,7 @@ export const PARTS: readonly Part[] = [
     layer: "api",
     name: "Desk front door",
     does: "The only way into the desk's server. It turns away requests from other websites, will not accept a destination (money can only go to our own wallets), checks every input, and sends each step back as it happens.",
-    files: ["src/lib/arcrail/http.server.ts", "src/lib/arcrail/source.server.ts", "src/lib/arcrail/origin.ts"],
+    files: ["src/lib/arcrail/http.server.ts", "src/lib/arcrail/source.server.ts", "src/lib/arcrail/origin.ts", "src/lib/arcrail/origin.test.ts", "src/lib/arcrail/tunnelgate.ts", "src/lib/arcrail/tunnelgate.test.ts", "scripts/test-link.ts", "scripts/cloud-start.mjs", "scripts/fly-secrets.mjs", "scripts/render-deploy.mjs"],
     fns: [
       {
         name: "handleArcApi",
@@ -376,6 +376,8 @@ export const PARTS: readonly Part[] = [
       "src/lib/poc/storecore.test.ts",
       "src/lib/db/db.server.ts",
       "src/lib/db/shared.test.ts",
+      "src/lib/db/signerhome.server.ts",
+      "src/lib/db/signerhome.test.ts",
       "src/lib/db/journal.db.server.ts",
       "src/lib/db/testdb.ts",
       "src/lib/db/merchants.server.ts",
@@ -384,6 +386,7 @@ export const PARTS: readonly Part[] = [
       "src/lib/db/backup.test.ts",
       "scripts/db-backup.ts",
       "scripts/db-restore.ts",
+      "scripts/neon-env.mjs",
       "src/lib/db/apikeys.server.ts",
       "src/lib/db/idempotency.server.ts",
       "src/lib/poc/v1.ts",
@@ -477,7 +480,7 @@ export const PARTS: readonly Part[] = [
       { name: "treasuryStatus", does: "Balances, limits, journal health and recent payments." },
       { name: "sweepReceiver", does: "Sends the receiving wallet's money back to the desk." },
     ],
-    calls: ["policy", "keystore", "journal", "proofserver", "proof", "network", "memo", "chaincap", "circle"],
+    calls: ["policy", "keystore", "journal", "proofserver", "proof", "network", "memo", "chaincap", "circle", "pocapi"],
     stages: ["notice", "policy", "chain", "balance", "simulate", "sign", "block", "proof"],
   },
   {
@@ -886,7 +889,7 @@ export const PARTS: readonly Part[] = [
         file: "src/lib/poc/kits.server.ts",
       },
     ],
-    calls: ["policy", "keystore", "pocbooks"],
+    calls: ["policy", "keystore", "pocbooks", "pocapi"],
     stages: [],
     network: true,
   },

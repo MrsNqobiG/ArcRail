@@ -5,6 +5,7 @@
  */
 import { join } from "node:path";
 import { sharedDb, type Db } from "../db/db.server.ts";
+import { claimIfConfigured } from "../db/signerhome.server.ts";
 import { DATA_DIR, VIEW_ONLY, addresses } from "../arcrail/keystore.server.ts";
 import {
   approvePurchase, approveSales, createPurchase, createSales, emptyBooks, outstanding, post, recordBillPayment, type Books,
@@ -44,6 +45,7 @@ let startup: Promise<void> | null = null;
 function start(): Promise<void> {
   startup ??= (async () => {
     if (useDb) {
+      await claimIfConfigured(dbp()); // a copy started with ARC_SIGNER_HOME=1 takes the signer role
       await reconcileJournal(await dbp(), join(DATA_DIR, "journal.jsonl"), DEFAULT_MERCHANT);
       startWebhookWorker(await dbp(), (e) => console.error("webhook worker:", e instanceof Error ? e.message : e));
     }

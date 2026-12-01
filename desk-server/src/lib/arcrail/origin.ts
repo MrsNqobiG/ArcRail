@@ -8,7 +8,11 @@ export function sameOrigin(request: Request): boolean {
   const origin = request.headers.get("origin");
   if (!origin) return true;
   try {
-    return origin === new URL(request.url).origin;
+    const url = new URL(request.url);
+    if (origin === url.origin) return true;
+    // Behind a proxy that terminated https (a private tunnel), the server sees http on the same host.
+    const proto = request.headers.get("x-forwarded-proto")?.split(",")[0]?.trim();
+    return proto === "https" && url.protocol === "http:" && origin === `https://${url.host}`;
   } catch {
     return false;
   }

@@ -16,3 +16,8 @@ dist/
 
 # Circle Entity Secret recovery file (written once by registerEntitySecretCiphertext). Never commit.
 recovery/
+.neon
+
+# Other sessions' working copies, and backups of .data (which is ignored because it holds wallet and ledger data).
+.claude/worktrees/
+.data.bak-*/
