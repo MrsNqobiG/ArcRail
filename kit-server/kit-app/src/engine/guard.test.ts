@@ -94,7 +94,8 @@ test("every engine money function is reserved against the hour limit by its call
     assert.ok(calls.length > 0, `${fn} is used`);
     for (const c of calls) {
       const before = actions.slice(Math.max(0, c.index - 400), c.index);
-      assert.ok(/takeCap\(/.test(before), `${fn} must come right after takeCap`);
+      // takeCapNow (server/actions.ts) reads the chain, then calls takeCap: the same reservation.
+      assert.ok(/takeCap(Now)?\(/.test(before), `${fn} must come right after takeCap`);
     }
   }
 });
