@@ -33,7 +33,7 @@ const PUBLIC: readonly [string, RegExp][] = [
   ["GET", /^\/api\/poc\/public-invoice\/[A-Za-z0-9_-]{16,64}$/],
   ["POST", /^\/api\/requestView$/], // kit-app: the request's own secret is checked by the app
   ["GET", /^\/assets\/[A-Za-z0-9._-]+$/],
-  ["GET", /^\/(favicon\.svg|og\.jpg|healthz)$/],
+  ["GET", /^\/(favicon\.svg|og\.jpg)$/], // /healthz is answered by the gate itself (scripts/test-link.ts), never the app
 ];
 export function publicPath(method: string, pathAndQuery: string): boolean {
   const u = new URL(pathAndQuery, "http://gate.invalid");
