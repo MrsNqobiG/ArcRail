@@ -5,7 +5,10 @@ import {
   ARC_TESTNET_CHAIN_ID,
   GAS_RESERVE_WEI,
   MAX_TRANSFER_WEI,
+  FEE_CEILING_WEI,
   formatUsdc,
+  localMaxFee,
+  paidPerGas,
   parseUsdc,
   reviewTransfer,
   sweepAmount,
@@ -102,5 +105,26 @@ describe("testnet transfer policy", () => {
     const capped = sweepAmount(parseUsdc("3"), parseUsdc("4.5"));
     assert.equal(capped.ok, true);
     if (capped.ok) assert.equal(capped.amountWei, parseUsdc("0.5"));
+  });
+});
+
+describe("fees", () => {
+  it("local keys keep the tight rule: twice the base fee, floor 20 gwei, ceiling 20,000 gwei", () => {
+    assert.equal(localMaxFee(20_000_000_000n), 40_000_000_000n);
+    assert.equal(localMaxFee(null), 40_000_000_000n);
+    assert.equal(localMaxFee(1n), 20_000_000_000n);
+    assert.equal(localMaxFee(FEE_CEILING_WEI / 2n), FEE_CEILING_WEI);
+    assert.equal(localMaxFee(FEE_CEILING_WEI / 2n + 1n), null, "above the ceiling: refuse");
+  });
+
+  it("the fee paid per gas is min(max fee, base + priority)", () => {
+    assert.equal(paidPerGas({ maxFee: 51n, priority: 11n, base: 20n }), 31n);
+    assert.equal(paidPerGas({ maxFee: 25n, priority: 11n, base: 20n }), 25n);
+    assert.equal(
+      paidPerGas({ maxFee: 40n, priority: 0n, base: 20n }),
+      20n,
+      "old records: no priority",
+    );
+    assert.equal(paidPerGas({ maxFee: undefined, priority: 0n, base: 20n }), 20n);
   });
 });
