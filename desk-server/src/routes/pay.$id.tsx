@@ -21,7 +21,8 @@ interface Room { spentWei: bigint; deskBalance: string; sends: Send[] }
 
 /** The pay page reads only this one request: GET /api/poc/intent/<id>. Never the books. */
 async function readIntent(id: string): Promise<IntentView | null> {
-  const r = await fetch(`/api/poc/intent/${encodeURIComponent(id)}`);
+  const s = typeof window === "undefined" ? null : new URLSearchParams(window.location.search).get("s");
+  const r = await fetch(`/api/poc/intent/${encodeURIComponent(id)}${s ? `?s=${encodeURIComponent(s)}` : ""}`);
   if (r.status === 404) return null;
   if (!r.ok) throw new Error("Could not load this payment request");
   return (await r.json()) as IntentView;

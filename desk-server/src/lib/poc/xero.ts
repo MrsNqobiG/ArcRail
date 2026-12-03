@@ -116,7 +116,7 @@ export interface PublicInvoice {
   org: { name: string }; number: string; contact: string; issueDate: string; dueDate: string; status: string; reference: string | null;
   lines: { description: string; qty: string; unit: Wei; vatBp: number; amount: Wei }[];
   subtotal: Wei; vat: Wei; total: Wei; paid: Wei; credited: Wei; outstanding: Wei;
-  payment: { intentId: string; amount: Wei; status: string } | null;
+  payment: { intentId: string; secret?: string; amount: Wei; status: string } | null;
 }
 const HIDDEN = new Set(["draft", "awaiting_approval", "void"]);
 
@@ -147,7 +147,7 @@ export function publicInvoice(b: Books, token: string): PublicInvoice {
     status: d.status, reference: d.reference ?? null,
     lines: d.lines.map((l) => ({ description: l.description, qty: fmtQty(qty4Of(l)), unit: l.unit, vatBp: l.vatBp, amount: lineNet(l).toString() })),
     subtotal: d.subtotal, vat: d.vat, total: d.total, paid: d.paid, credited: d.credited, outstanding: (due > 0n ? due : 0n).toString(),
-    payment: i ? { intentId: i.id, amount: i.amount, status: i.status } : null,
+    payment: i ? { intentId: i.id, secret: i.secret, amount: i.amount, status: i.status } : null,
   };
 }
 

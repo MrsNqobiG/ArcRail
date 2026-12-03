@@ -79,6 +79,8 @@ export interface Intent {
   status: "open" | "partly_paid" | "paid" | "overpaid" | "expired"; expiresAt: string; createdAt: string; label: string;
   /** Why it was closed early, e.g. "invoice voided". */
   closedReason?: string;
+  /** The public pay link's secret (?s=). Never sent on chain; requests made before it existed have none and are not public. */
+  secret?: string;
 }
 export type Outcome = "matched" | "policy" | "exception" | "held" | "blocked" | "outbound";
 export interface Observed {
@@ -531,13 +533,25 @@ export function createIntentCovering(b: Books, owed: bigint, label: string, invo
   return createIntent(b, base, label, invoiceId, ttlSec, now, tag);
 }
 
-/** 12 random base-36 characters: a public pay link carries them, so it cannot be guessed from the request's number. */
-const unguessable = () => Array.from(globalThis.crypto.getRandomValues(new Uint8Array(12)), (x) => "0123456789abcdefghijklmnopqrstuvwxyz"[x % 36]).join("");
+/** Random base-36 characters (rejection sampling, so every character is equally likely). */
+const unguessable = (n: number) => {
+  let out = "";
+  while (out.length < n) for (const x of globalThis.crypto.getRandomValues(new Uint8Array(n))) if (x < 252 && out.length < n) out += "0123456789abcdefghijklmnopqrstuvwxyz"[x % 36];
+  return out;
+};
+/**
+ * A public read of a payment request must carry its link secret. The id rides on chain as the payment's memo, so the
+ * secret is kept apart from it. No secret given = the keyed merchant (the gate lets public reads through only with one).
+ */
+export function intentSecretOk(i: { secret?: string }, given: string | undefined): boolean {
+  if (given === undefined) return true;
+  return !!i.secret && given.length === i.secret.length && given === i.secret;
+}
 export function createIntent(b: Books, base: bigint, label: string, invoiceId?: string, ttlSec = 3600, now = new Date(), fixedTag?: number): Intent {
   if (base % (MICRO * 10000n) !== 0n) throw new Error("Base must be whole cents");
   const tag = fixedTag ?? freeTag(b);
   const intent: Intent = {
-    id: `${nextId(b, "pi")}-${unguessable()}`, invoiceId, base: ws(base), tag, amount: ws(base + BigInt(tag) * MICRO), due: ws(base + BigInt(tag) * MICRO), paid: "0",
+    id: nextId(b, "pi"), secret: unguessable(24), invoiceId, base: ws(base), tag, amount: ws(base + BigInt(tag) * MICRO), due: ws(base + BigInt(tag) * MICRO), paid: "0",
     status: "open", expiresAt: new Date(now.getTime() + ttlSec * 1000).toISOString(), createdAt: now.toISOString(), label,
   };
   b.intents.push(intent);

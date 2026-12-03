@@ -31,7 +31,7 @@ test("gate: refuses to run with a short key", () => {
 test("publicPath: a customer's pay page and the reads it makes are open; nothing that spends or lists is", async () => {
   const { publicPath } = await import("./tunnelgate.ts");
   // Open: the customer pages and their read-only data, plus the page's own files.
-  for (const [m, p] of [["GET", "/pay/pi_00153"], ["GET", "/pay/tpgq095skd"], ["GET", "/i/Zk3_x9QmA7bTq2LwVn8RpA"], ["GET", "/api/poc/intent/pi_00153-abcdefghijkl"], ["GET", "/api/poc/public-invoice/Zk3_x9QmA7bTq2LwVn8RpA"], ["POST", "/api/requestView"], ["GET", "/assets/index-abc.js"], ["GET", "/favicon.svg"], ["GET", "/healthz"]] as const) {
+  for (const [m, p] of [["GET", "/pay/pi_00153"], ["GET", "/pay/tpgq095skd"], ["GET", "/i/Zk3_x9QmA7bTq2LwVn8RpA"], ["GET", "/api/poc/intent/pi_00153?s=k3j9x0a7q2mzk3j9x0a7q2mz"], ["GET", "/api/poc/public-invoice/Zk3_x9QmA7bTq2LwVn8RpA"], ["POST", "/api/requestView"], ["GET", "/assets/index-abc.js"], ["GET", "/favicon.svg"], ["GET", "/healthz"]] as const) {
     assert.equal(publicPath(m, p), true, `${m} ${p} should be open`);
   }
   // Closed: the merchant app, every action that moves money, and anything sneaky.
@@ -41,11 +41,12 @@ test("publicPath: a customer's pay page and the reads it makes are open; nothing
   }
 });
 
-test("publicPath: desk payment data is public only for unguessable ids; old sequential ids need the key", async () => {
+test("publicPath: desk payment data is public only with a link secret", async () => {
   const { publicPath } = await import("./tunnelgate.ts");
-  assert.equal(publicPath("GET", "/api/poc/intent/pi_00154-k3j9x0a7q2mz"), true);
+  assert.equal(publicPath("GET", "/api/poc/intent/pi_00154?s=k3j9x0a7q2mzk3j9x0a7q2mz"), true);
   assert.equal(publicPath("GET", "/api/poc/intent/pi_00153"), false);
-  assert.equal(publicPath("GET", "/api/poc/intent/pi_00154-short"), false);
+  assert.equal(publicPath("GET", "/api/poc/intent/pi_00153?s=short"), false);
+  assert.equal(publicPath("GET", "/api/poc/intent/pi_00153?s=k3j9x0a7q2mzk3j9x0a7q2mz&x=1"), false);
 });
 
 test("rate limit: each address gets a fixed number of public requests per minute", async () => {
@@ -55,4 +56,23 @@ test("rate limit: each address gets a fixed number of public requests per minute
   assert.deepEqual([r.allow("1.1.1.1", t0), r.allow("1.1.1.1", t0), r.allow("1.1.1.1", t0), r.allow("1.1.1.1", t0)], [true, true, true, false]);
   assert.equal(r.allow("2.2.2.2", t0), true, "another address has its own allowance");
   assert.equal(r.allow("1.1.1.1", t0 + 60_001), true, "a new minute resets it");
+});
+
+test("rate limit: a full table never resets live counters; expired ones go first, then new addresses wait", async () => {
+  const { RateWindow } = await import("./tunnelgate.ts");
+  const r = new RateWindow(1, 60_000, 2);
+  const t0 = 5_000_000;
+  assert.equal(r.allow("a", t0), true);
+  assert.equal(r.allow("b", t0), true);
+  assert.equal(r.allow("c", t0), false, "table full of live entries: the new address is refused, not everyone reset");
+  assert.equal(r.allow("a", t0), false, "a's counter survived");
+  assert.equal(r.allow("c", t0 + 60_001), true, "expired entries are swept, then c fits");
+});
+
+test("clientAddress: the proxy's own entry (right-most) is used; a client cannot pick its own address", async () => {
+  const { clientAddress } = await import("./tunnelgate.ts");
+  assert.equal(clientAddress("6.6.6.6, 203.0.113.9", "10.0.0.5"), "203.0.113.9", "a forged first entry is ignored");
+  assert.equal(clientAddress("203.0.113.9", "10.0.0.5"), "203.0.113.9");
+  assert.equal(clientAddress(undefined, "10.0.0.5"), "10.0.0.5");
+  assert.equal(clientAddress("2001:db8:aa:bb:1:2:3:4", "x"), "2001:db8:aa:bb::/64", "IPv6 grouped by /64");
 });

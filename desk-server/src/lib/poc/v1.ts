@@ -56,7 +56,7 @@ const formatQty = (l: Line) => { const q = BigInt(l.qty4 ?? String((l.qty ?? 0) 
 
 export const paymentLinkOut = (i: Intent) => ({
   id: i.id, object: "payment_link", invoice_id: i.invoiceId ?? null, label: i.label, status: i.status,
-  amount: wei(i.amount), amount_usdc: usd(i.amount), amount_paid: wei(i.paid), expires_at: i.expiresAt, created_at: i.createdAt, url: `/pay/${i.id}`,
+  amount: wei(i.amount), amount_usdc: usd(i.amount), amount_paid: wei(i.paid), expires_at: i.expiresAt, created_at: i.createdAt, url: `/pay/${i.id}${i.secret ? `?s=${i.secret}` : ""}`,
   closed_reason: i.closedReason ?? null,
 });
 
