@@ -14,6 +14,7 @@ import {
   newInvoice,
   openBooks,
   payBill,
+  undoForeignFees,
   ownMoveHashes,
   undoOwnReceipts,
   whoOwes,
@@ -310,4 +311,15 @@ test("money the app moved between its own pockets is not also booked as money re
   assert.equal(balance(b, "1000"), 10n * ONE + ONE / 2n);
   assert.equal(balance(b, "2150"), 0n);
   assert.equal(undoOwnReceipts(b, ["0xaa"], D), 0, "undone once only");
+});
+
+test("a network fee booked for a transaction the wallet did not send is taken back once, and only when the full list is known", () => {
+  const { b } = start();
+  bookFee(b, "0xAA", ONE / 100n, D);
+  bookFee(b, "0xbb", ONE / 50n, D);
+  assert.equal(undoForeignFees(b, new Set(["0xaa"]), false, D), 0, "with only part of the list nothing is taken back");
+  assert.equal(undoForeignFees(b, new Set(["0xaa"]), true, D), 1);
+  assert.equal(balance(b, "1000"), 10n * ONE - ONE / 100n);
+  assert.equal(balance(b, "6100"), ONE / 100n);
+  assert.equal(undoForeignFees(b, new Set(["0xaa"]), true, D), 0, "taken back once");
 });

@@ -6,7 +6,7 @@ import { createPublicClient, fallback, http, parseAbi, parseAbiItem } from "viem
 import { memoText } from "../core/outcome.ts";
 import type { Incoming } from "../core/state.ts";
 import { ARC_EXPLORER, ARC_RPCS, arcTestnet, MEMO_CONTRACT, NATIVE_USDC_EMITTER, USDC_ERC20 } from "../shared/desk.ts";
-import { sentFees, type SentFee } from "../core/fees.ts";
+import { feeIfSentBy, sentFees, type SentFee } from "../core/fees.ts";
 import { ownNode } from "../core/arc.ts";
 import { firstAnswer } from "../core/anynode.ts";
 import { AGENT_IDENTITY, AGENT_JOBS, IDENTITY_ABI, JOBS_ABI } from "../core/calls.ts";
@@ -77,10 +77,10 @@ export async function isBlocked(address: `0x${string}`): Promise<boolean | null>
 }
 
 /** What a transaction actually paid the network, in wei. null when it could not be read. */
-export async function txFee(hash: `0x${string}`): Promise<bigint | null> {
+export async function txFee(hash: `0x${string}`, wallet: string): Promise<bigint | null> {
   try {
     const r = await client.getTransactionReceipt({ hash });
-    return r.gasUsed * r.effectiveGasPrice;
+    return feeIfSentBy(r, wallet);
   } catch {
     return null;
   }
@@ -90,10 +90,11 @@ export async function txFee(hash: `0x${string}`): Promise<bigint | null> {
  * Every network fee the wallet paid after a block, from Arc's public explorer (read only, no key). This catches the
  * approval steps the kit does not report. null when the explorer did not answer, so the caller can fall back.
  */
-export async function walletFees(wallet: string, afterBlock: number): Promise<SentFee[] | null> {
+export async function walletFees(wallet: string, afterBlock: number): Promise<{ fees: SentFee[]; complete: boolean } | null> {
   const base = ARC_EXPLORER.replace(/\/$/, "") + "/api/v2/addresses/" + wallet + "/transactions?filter=from";
   const out: SentFee[] = [];
   let next = "";
+  let complete = false;
   try {
     for (let page = 0; page < 4; page++) {
       const res = await fetch(base + next, { signal: AbortSignal.timeout(8000), redirect: "follow" });
@@ -101,10 +102,13 @@ export async function walletFees(wallet: string, afterBlock: number): Promise<Se
       const json = (await res.json()) as { items?: { block_number?: number }[]; next_page_params?: Record<string, string | number> | null };
       out.push(...sentFees(json, wallet, afterBlock));
       const oldest = json.items?.at(-1)?.block_number;
-      if (!json.next_page_params || typeof oldest !== "number" || oldest <= afterBlock) break;
+      if (!json.next_page_params || typeof oldest !== "number" || oldest <= afterBlock) {
+        complete = true;
+        break;
+      }
       next = "&" + new URLSearchParams(Object.entries(json.next_page_params).map(([k, v]) => [k, String(v)])).toString();
     }
-    return out;
+    return { fees: out, complete };
   } catch {
     return null;
   }

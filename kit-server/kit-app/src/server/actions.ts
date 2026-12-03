@@ -6,7 +6,7 @@ import QRCode from "qrcode";
 import { agentIdFrom, agentInfo, balanceOf, hourOutflows, chainTime, hasCode, ownFacts, jobIdFrom, jobInfo, incoming, nodes, wouldFail, isBlocked, latestBlock, networkHealth, tokenBalance, tokenUnits } from "../chain/read.server.ts";
 import { batchCall } from "../core/batch.ts";
 import { ARC_CONTRACTS, agentNumber, WAITING } from "../core/arc.ts";
-import { FX_PROVIDERS, FX_QUOTE_MS, fxPair, fxRate, stableFx, takeQuote, type FxProvider, type FxQuote } from "../core/fx.ts";
+import { FX_QUOTE_MS, fxPair, fxProviders, fxRate, stableFxProvider, takeQuote, type FxProvider, type FxQuote } from "../core/fx.ts";
 import { ownCall, STEPS, templateArgs, TEMPLATE_NAME, TEMPLATES } from "../core/templates.ts";
 import { completeJobCall, createJobCall, JOB_STATUS, nextJobStep, registerAgentCall, setBudgetCall, submitJobCall } from "../core/calls.ts";
 import { billPayable, bookRefund, invoicePayable, payBill, billHeld, refundable, reviewBatch, screenPayout, screenStop } from "../core/books.ts";
@@ -56,6 +56,8 @@ import {
   setDelegate,
   swapFeeOn,
   fxFeeNow,
+  stableFxQuote,
+  stableFxReady,
   vaultRewards,
   walletOn,
   signerMode,
@@ -1816,26 +1818,33 @@ const appKitFx: FxProvider<Extract<Awaited<ReturnType<typeof swapQuote>>, { ok: 
 export async function fxView() {
   const wallet = kitWallet();
   const [usdcWei, eurcWei] = wallet.ok ? await Promise.all([balanceOf(wallet.address), eurcOf(wallet.address)]) : [null, null];
-  return { address: wallet.ok ? wallet.address : null, walletProblem: wallet.ok ? null : wallet.reason, usdcWei: str(usdcWei), eurcWei: str(eurcWei), feeBps: fxFeeNow(), quoteSeconds: FX_QUOTE_MS / 1000, providers: FX_PROVIDERS };
+  return { address: wallet.ok ? wallet.address : null, walletProblem: wallet.ok ? null : wallet.reason, usdcWei: str(usdcWei), eurcWei: str(eurcWei), feeBps: fxFeeNow(), quoteSeconds: FX_QUOTE_MS / 1000, providers: fxProviders(stableFxReady()) };
 }
 
 export async function fxQuote(body: Record<string, unknown>) {
-  if (text(body.provider, 20) === "stablefx") return stableFx.quote({ sell: "USDC", buy: "EURC", amount: "" });
   const pair = fxPair(text(body.sell, 10), text(body.buy, 10));
   if (!pair) return { ok: false as const, message: "FX is between US dollars (USDC) and euros (EURC)." };
+  if (text(body.provider, 20) === "stablefx") {
+    // A price from Circle StableFX's sandbox, for comparison. It can be looked at, never acted on here.
+    const sfx = stableFxProvider(stableFxReady() ? stableFxQuote : null);
+    const p = await sfx.quote({ ...pair, amount: text(body.amount, 30) });
+    if (!p.ok) return p;
+    const info = fxProviders(true)[1]!;
+    return { ok: true as const, priceOnly: true as const, sell: pair.sell, buy: pair.buy, amount: p.sold, estimatedOut: p.bought, rate: fxRate(p.sold, p.bought), circleRate: p.rate, fee: p.fee, pricedBy: info.label, why: info.needs };
+  }
   const q = await appKitFx.quote({ ...pair, amount: text(body.amount, 30) });
   if (!q.ok) return q;
   const quotedAt = Date.now();
   if (fxBook.size > 50) fxBook.delete(fxBook.keys().next().value!);
   fxBook.set(q.id, { id: q.id, provider: "appkit-swap", sell: pair.sell, buy: pair.buy, amount: q.amount, estimatedOut: q.estimatedOut, minOut: q.minOut, quotedAt, used: false });
-  return { ...q, sell: pair.sell, buy: pair.buy, pricedBy: FX_PROVIDERS[0]!.label, rate: fxRate(q.amount, q.estimatedOut), feeBps: fxFeeNow(), seconds: FX_QUOTE_MS / 1000 };
+  return { ...q, sell: pair.sell, buy: pair.buy, pricedBy: fxProviders(false)[0]!.label, rate: fxRate(q.amount, q.estimatedOut), feeBps: fxFeeNow(), seconds: FX_QUOTE_MS / 1000 };
 }
 
 /** Converts on a quote that is still live. An expired, used or unknown quote is refused and never traded. */
 export async function fxConfirm(body: Record<string, unknown>) {
   const taken = takeQuote(fxBook, text(body.id, 30), Date.now());
   if (!taken.ok) return taken;
-  return taken.quote.provider === "stablefx" ? stableFx.confirm(taken.quote) : appKitFx.confirm(taken.quote);
+  return taken.quote.provider === "stablefx" ? stableFxProvider(null).confirm(taken.quote) : appKitFx.confirm(taken.quote);
 }
 
 /** The Network screen: which Arc nodes answer, how fresh they are, and what the network charges right now. */

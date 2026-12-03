@@ -13,6 +13,7 @@ import {
   bookAction,
   billHashes,
   billHeld,
+  undoForeignFees,
   ownMoveHashes,
   undoOwnReceipts,
   ensureAccounts,
@@ -137,10 +138,11 @@ export async function syncBooks(): Promise<void> {
   // does not answer, the fees of the transactions the app knows about are read one by one instead.
   const listed = await walletFees(s0.books.org.collectionWallet, s0.startBlock);
   const fees: (readonly [string, bigint | null])[] = listed
-    ? listed.filter((f) => !s0.books.entries.some((e) => e.ref?.toLowerCase() === "fee:" + f.txHash.toLowerCase())).map((f) => [f.txHash, f.feeWei] as const)
-    : await Promise.all(hashes.slice(0, 12).map(async (h) => [h, await txFee(h as `0x${string}`)] as const));
+    ? listed.fees.filter((f) => !s0.books.entries.some((e) => e.ref?.toLowerCase() === "fee:" + f.txHash.toLowerCase())).map((f) => [f.txHash, f.feeWei] as const)
+    : await Promise.all(hashes.slice(0, 12).map(async (h) => [h, await txFee(h as `0x${string}`, s0.books.org.collectionWallet)] as const));
   await booksChange((b, s) => {
     ensureAccounts(b);
+    if (listed) undoForeignFees(b, new Set(listed.fees.map((f) => f.txHash)), listed.complete, today());
     const own = ownMoveHashes(state.actions);
     undoOwnReceipts(b, own, today());
     for (const r of state.received) {

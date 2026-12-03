@@ -368,3 +368,22 @@ export function undoOwnReceipts(b: Books, hashes: readonly string[], date: strin
   }
   return undone;
 }
+
+/**
+ * Takes back network fees that were booked for transactions this wallet did not send (an older version read the
+ * fees of steps the app's second wallet signed). Only when the full list of what the wallet sent is known, so a
+ * partial answer can never remove a real fee. Once each.
+ */
+export function undoForeignFees(b: Books, sentByWallet: ReadonlySet<string>, complete: boolean, date: string): number {
+  if (!complete) return 0;
+  const sent = new Set([...sentByWallet].map((h) => h.toLowerCase()));
+  let undone = 0;
+  const refs = [...new Set(b.entries.map((e) => e.ref).filter((r): r is string => !!r && r.startsWith("fee:") && !sent.has(r.slice(4).toLowerCase())))];
+  for (const ref of refs) {
+    if (booked(b, "undo:" + ref)) continue;
+    const lines = b.entries.filter((e) => e.ref === ref).map((e) => ({ account: e.account, amount: -BigInt(e.amount) }));
+    post(b, "Fee paid by another wallet (corrected)", lines, "undo:" + ref, date);
+    undone++;
+  }
+  return undone;
+}

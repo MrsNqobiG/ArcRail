@@ -340,7 +340,41 @@ A new **FX** tab changes US dollars (USDC) to euros (EURC) and back. You ask for
 
 Seen live: a real quote for 0.10 USDC (1 USDC = 1.077370 EURC, about 0.107737 EURC, at the least 0.104505) with the countdown; the quote running out on screen; and the server refusing a late confirm, a repeated confirm and an unknown quote. A quote the other way (0.05 EURC) also came back. Testnet prices are not real-world prices.
 
-**Not seen live: an actual conversion from this screen.** I stopped at the quote because there is no standing approval for testnet swaps. The swap underneath was run for real earlier, from the Swap screen. Also note the network fee estimate on that quote was high (0.76 USDC) because the network was busy at that moment.
+**Seen live on 3 Dec, with your yes: a real conversion.** 0.10 USDC to euros at 1 USDC = 1.061000 EURC; received 0.106098 EURC (at the least was 0.102917), tx `0xa7427b9d8bd74d83632543958238bf9194816ada16242fe16bd763c8d211bfc2`. It was run through the same two server steps the screen uses (quote, then confirm), not by clicking, because the browser pane was held by the faucet pop-ups. The wallet check is back to "Yes, exactly" afterwards.
+
+Running it showed one books fault, now fixed with tests: when the explorer did not answer, the app read fees one by one and also booked three fees that the app's second wallet had paid (0.0124 USDC). Fees are now booked only for transactions the main wallet sent, and those three were taken back. Separately, 0.01 USDC the cloud wallet sent here on 3 Dec had simply not been read yet; it is now booked as money in to be explained.
+
+Earlier note: The swap underneath was run for real earlier, from the Swap screen. Also note the network fee estimate on that quote was high (0.76 USDC) because the network was busy at that moment.
+
+## The cloud copy (3 Dec)
+
+The cloud copy at `arcrail-kit-test.onrender.com` signs from kit-app's own wallet `0xf41ded4bc7612277deae2784f7ea516786efc0b4`, never the desk's. With your yes on 3 Dec:
+
+| What | Result in the cloud |
+| --- | --- |
+| Loan wallet created at Circle | Done: `0x211097a5ef80ed378c119759a6754ba3c2c3a3e5`, a smart-contract wallet in the cloud wallet's own wallet set |
+| Cloud wallet switched on for Base Sepolia | Done: same address on Base Sepolia |
+| Bridge 0.2 USDC out of Arc to Base Sepolia | Done: `0x27ce291d5d5d6b65dc275f5abf4f1f32abc4776c68005645834ef54f02cde993` (see it on sepolia.basescan.org) |
+| Bridge 0.1 USDC back into Arc | Done: `0x19cb0cf24ebe7e98317353e7411837e1e2999255e3c46c74b62c355229492367` (see it on testnet.arcscan.app) |
+| A customer payment detected and matched | Done: request `tpgub288ll` for 0.01 turned to Paid after the test customer paid it, tx `0xf4c488d09db1a9e7d26dde0bb7421c1aeef1e8c1e4170b627e078e844b78a7c8` |
+| Loan wallet funded with 1 USDC | Done: tx `0xe2160c55f769a82595598d03de93a206db7fef27343e9794c130aacca51ed5bf` |
+| Loan wallet bought cirBTC with 0.6 USDC | Done: got 0.00000221 cirBTC, tx `0x93c328145c196cc47cba2c0e4904841b8bbc3d011a7eb8cc3100497fcfe4db9b` |
+| A real loan of 0.1 USDC | Done: 0.00000193 cirBTC locked, health Safe, tx `0x7ac08364a409eeeda0970538935e635665199f2e9aff826254ec60c5f16358c1` |
+| Loan repaid in full and closed | Done: "No open loans", all 0.00000221 cirBTC back in the loan wallet, tx `0x3ff5f7a079d5b62ddf46cff5e576b9e1d821a641e93cc094824b605a7cf66fe0` |
+
+Getting the bridge back to work needed a little test ETH on Base Sepolia for that chain's fee. Faucet ETH sent straight to the wallet was on the network but Circle did not list it, and would not sign. Once a plain wallet-to-wallet payment of test ETH arrived (from the test customer), Circle listed all of it and the bridge went through. Use a plain payment, not a faucet, to give a Circle wallet gas on another chain.
+
+The cloud copy forgets its saved files each time it sleeps, so it now finds its loan wallet again by asking Circle (read only). No setting is needed; `KIT_LOAN_SCA` can still name the wallet if you prefer.
+
+## Circle StableFX prices (3 Dec)
+
+With your StableFX sandbox key, the FX screen has a second choice, **Circle StableFX (price only)**. It asks Circle's StableFX test service for a price and shows it labelled "Priced by Circle StableFX (sandbox)". Nothing is committed or signed: it is a price-only quote.
+
+Seen live: 5 USDC would get 4.511413 EURC (no StableFX fee), 3 EURC would get 3.347399 USDC, and 1 USDC was refused by the app before asking Circle, because StableFX prices only from 2.00. App Kit swap at the same moment gave 1 USDC = 1.0605 EURC; testnet prices are not real-world prices.
+
+**StableFX trading is not switched on.** Its sandbox minimum is 2 USDC (Circle's documents say trades under 10 USDC fail), and this app's limit is 1 USDC per payment. Trading would also need new signing steps (approving Circle's Permit2 contract and signing the trade and funding messages through the wallet at Circle), which are not built.
+
+The key lives in the git-ignored file `.env.stablefx` (or the setting CIRCLE_STABLEFX_API_KEY). Only a test key is accepted, only the engine file reads it, and it is only ever sent to Circle's sandbox for prices; a guard test checks all three. Not yet seen on screen: the browser pane was held by the faucet pop-ups, so this was checked through the app's own server steps.
 
 ## Still open, and why
 

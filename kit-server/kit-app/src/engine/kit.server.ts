@@ -13,7 +13,7 @@ import { privateKeyToAccount } from "viem/accounts";
 import { batchCall } from "../core/batch.ts";
 import { allowedCall, approveBudgetCall, fundJobCall, type Call } from "../core/calls.ts";
 import { allowedOwnCall, TEMPLATES, type Owned, type Template } from "../core/templates.ts";
-import { fxFeeBps } from "../core/fx.ts";
+import { fxFeeBps, parseStableFxQuote, type StableFxPrice } from "../core/fx.ts";
 import { capCheck, IN_FLIGHT_MS } from "../core/wipe.ts";
 import { bridgeFees, classifyBridge, type BridgeEstimate, type BridgeOutcome, type ChainInfo, type FeeLine } from "../core/bridge.ts";
 import { classifyLoan, type LoanOutcome, type LoanQuote } from "../core/borrow.ts";
@@ -905,6 +905,44 @@ export async function resumeHeld(key: string): Promise<BridgeOutcome | LoanOutco
     return classifyLoan({ kind: "result", status: r.status ?? "", txHash: r.txHash || undefined });
   } catch (e) {
     return classifyLoan({ kind: "thrown", reason: short(e), refusedBeforeSending: false });
+  }
+}
+
+// ---- Circle StableFX (sandbox), prices only ------------------------------------------------------------------------
+// The key is read here and nowhere else, from the setting CIRCLE_STABLEFX_API_KEY or the git-ignored .env.stablefx.
+// Only a test (sandbox) key is accepted, and only price-only quotes are asked for: nothing is traded or signed.
+const STABLEFX_API = "https://api-sandbox.circle.com/v1/exchange/stablefx";
+function stableFxKey(): string | null {
+  let v = process.env.CIRCLE_STABLEFX_API_KEY?.trim() ?? "";
+  if (!v) {
+    try {
+      v = /^\s*CIRCLE_STABLEFX_API_KEY\s*=\s*(.*)$/m.exec(readFileSync(join(ROOT, ".env.stablefx"), "utf8"))?.[1]?.trim() ?? "";
+    } catch {
+      v = "";
+    }
+  }
+  v = v.replace(/^(["'])(.*)\1$/, "$2");
+  return v.startsWith("TEST_API_KEY:") ? v : null;
+}
+export const stableFxReady = () => !VIEW_ONLY && stableFxKey() !== null;
+
+/** A price-only StableFX quote from Circle's sandbox. Commits nothing. Circle's own words are passed on when it refuses. */
+export async function stableFxQuote(ask: { sell: "USDC" | "EURC"; buy: "USDC" | "EURC"; amount: string }): Promise<({ ok: true } & StableFxPrice) | { ok: false; message: string }> {
+  const key = stableFxKey();
+  if (!key) return { ok: false, message: "Needs a Circle StableFX key (Circle Hub sandbox)" };
+  try {
+    const res = await fetch(STABLEFX_API + "/quotes", {
+      method: "POST",
+      headers: { authorization: "Bearer " + key, "content-type": "application/json", accept: "application/json" },
+      body: JSON.stringify({ from: { currency: ask.sell, amount: ask.amount }, to: { currency: ask.buy }, tenor: "instant", type: "reference" }),
+      signal: AbortSignal.timeout(15_000),
+    });
+    const json = (await res.json().catch(() => null)) as { data?: unknown; message?: unknown } | null;
+    if (!res.ok) return { ok: false, message: "Circle StableFX did not give a price: " + (typeof json?.message === "string" ? json.message.slice(0, 160) : "code " + res.status) };
+    const price = parseStableFxQuote(json?.data ?? json, ask);
+    return price ? { ok: true, ...price } : { ok: false, message: "Circle StableFX answered in a way the app could not read, so no price is shown." };
+  } catch {
+    return { ok: false, message: "Circle StableFX could not be reached just now. Try again." };
   }
 }
 

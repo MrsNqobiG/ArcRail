@@ -15,12 +15,13 @@ interface View {
   eurcWei: string | null;
   feeBps: number;
   quoteSeconds: number;
-  providers: { id: string; label: string; ready: boolean; needs: string | null }[];
+  providers: { id: string; label: string; quotes: boolean; trades: boolean; needs: string | null }[];
 }
 type Quote =
   | { ok: true; id: string; sell: string; buy: string; amount: string; wei: string; estimatedOut: string; minOut: string; fees: Fee[]; pricedBy: string; rate: string | null; feeBps: number; seconds: number }
   | { ok: false; message: string };
 type Good = Extract<Quote, { ok: true }>;
+type Price = { ok: true; priceOnly: true; sell: string; buy: string; amount: string; estimatedOut: string; rate: string | null; circleRate: string; fee: string; pricedBy: string; why: string | null } | { ok: false; message: string };
 type Result = { ok: true; action: MoneyAction } | { ok: false; message: string };
 
 const NAME: Record<string, string> = { USDC: "US dollars (USDC)", EURC: "euros (EURC)" };
@@ -28,6 +29,8 @@ const NAME: Record<string, string> = { USDC: "US dollars (USDC)", EURC: "euros (
 function Fx() {
   const { data, error: loadError, reload } = useLoad<View>("fxView", {}, 20000);
   const [sell, setSell] = useState<"USDC" | "EURC">("USDC");
+  const [provider, setProvider] = useState<"appkit-swap" | "stablefx">("appkit-swap");
+  const [price, setPrice] = useState<Extract<Price, { ok: true }> | null>(null);
   const [amount, setAmount] = useState("");
   const [asking, setAsking] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -52,7 +55,14 @@ function Fx() {
     setError(null);
     setDone(null);
     setQuote(null);
+    setPrice(null);
     try {
+      if (provider === "stablefx") {
+        const pr = await call<Price>("fxQuote", { sell, buy, amount, provider });
+        if (pr.ok) setPrice(pr);
+        else setError(pr.message);
+        return;
+      }
       const q = await call<Quote>("fxQuote", { sell, buy, amount });
       if (q.ok) setQuote({ q, gotAt: Date.now() });
       else setError(q.message);
@@ -78,7 +88,7 @@ function Fx() {
 
   const q = quote?.q;
   const expired = !!quote && left <= 0 && !busy;
-  const stablefx = data?.providers.find((p) => !p.ready);
+  const stablefx = data?.providers.find((p) => p.id === "stablefx");
   return (
     <Shell>
       <h1 className="mb-2 font-display text-3xl font-semibold">FX</h1>
@@ -127,6 +137,28 @@ function Fx() {
                   <Button quiet>Home</Button>
                 </Link>
               </div>
+            </div>
+          </Card>
+        ) : price ? (
+          <Card title="Circle StableFX price">
+            <div className="mb-4">
+              <span className="rounded-full bg-dusk px-3 py-1 text-xs text-mist">{price.pricedBy}</span>
+            </div>
+            <Rows
+              rows={[
+                ["You would sell", <span className="text-lg">{price.amount} {price.sell}</span>],
+                ["Rate", price.rate ? `1 ${price.sell} = ${price.rate} ${price.buy}` : "unknown"],
+                ["You would get", <span className="text-lg">{price.estimatedOut} {price.buy}</span>],
+                ["StableFX fee", price.fee === "0" ? "None" : price.fee],
+              ]}
+            />
+            <div className="mt-4">
+              <Notice tone="warn">{price.why}</Notice>
+            </div>
+            <div className="mt-5 flex flex-wrap gap-3">
+              <Button quiet onClick={() => setPrice(null)}>
+                Back
+              </Button>
             </div>
           </Card>
         ) : q ? (
@@ -185,10 +217,13 @@ function Fx() {
           <Card>
             <form onSubmit={ask} className="space-y-4">
               <Choice label="What to sell" value={sell} onChange={setSell} options={[["USDC", "Dollars to euros"], ["EURC", "Euros to dollars"]]} />
+              {stablefx?.quotes && (
+                <Choice label="Who prices it" value={provider} onChange={setProvider} options={[["appkit-swap", "App Kit swap"], ["stablefx", "Circle StableFX (price only)"]]} />
+              )}
               <Field id="fx-amount" label={`Amount of ${NAME[sell]} to sell`} inputMode="decimal" placeholder="0.10" value={amount} onChange={(e) => setAmount(e.target.value)} required />
               {error && <Notice tone="bad">{error}</Notice>}
               <Button type="submit" disabled={asking}>
-                {asking ? "Asking for a price…" : "Get a quote"}
+                {asking ? "Asking for a price…" : provider === "stablefx" ? "Get a StableFX price" : "Get a quote"}
               </Button>
             </form>
           </Card>
@@ -196,9 +231,11 @@ function Fx() {
 
         {stablefx && (
           <Card title="Who prices this">
-            <p className="text-sm text-mist">Today every FX quote here is priced by App Kit swap, and each quote says so.</p>
+            <p className="text-sm text-mist">Conversions here are made by App Kit swap, and each quote says who priced it.</p>
             <p className="mt-2 text-sm text-mist">
-              {stablefx.label} is a separate Circle product for vetted institutions. It is not switched on: {stablefx.needs}.
+              {stablefx.quotes
+                ? "Circle StableFX, a separate Circle product for vetted institutions, is connected to its test (sandbox) service. You can compare its price for 2 USDC or more. " + (stablefx.needs ?? "")
+                : "Circle StableFX, a separate Circle product for vetted institutions, is not connected: " + (stablefx.needs ?? "") + "."}
             </p>
           </Card>
         )}

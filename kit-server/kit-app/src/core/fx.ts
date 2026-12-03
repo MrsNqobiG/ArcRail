@@ -1,9 +1,9 @@
 /**
  * FX: US dollars (USDC) to euros (EURC) and back, with a quote that lasts 30 seconds. Pure.
  *
- * The screen talks to an FxProvider. The only working one prices with App Kit's swap and says so. Circle StableFX is
- * a different, permissioned product: its provider here is a stub that refuses, makes no network call and reads no
- * key. Nothing in this app imitates StableFX.
+ * The screen talks to an FxProvider. App Kit's swap prices and trades. Circle StableFX (a permissioned product) can
+ * give real sandbox prices when its key is present, but never trades here: its minimum is above this app's limit.
+ * Every quote says which one priced it; nothing imitates StableFX.
  */
 import { decimalToWei } from "./rates.ts";
 import { swapFee } from "./more.ts";
@@ -39,17 +39,71 @@ export interface FxProvider<Q = unknown, R = unknown> {
 }
 
 const NEEDS_STABLEFX = "Needs a Circle StableFX key (Circle Hub sandbox)";
-/** What the screen lists. StableFX is shown as not available, with what it waits for. */
-export const FX_PROVIDERS: readonly { id: FxProviderId; label: string; ready: boolean; needs: string | null }[] = [
-  { id: "appkit-swap", label: "Priced by App Kit swap", ready: true, needs: null },
-  { id: "stablefx", label: "Circle StableFX", ready: false, needs: NEEDS_STABLEFX },
-];
-/** The StableFX stub: it refuses. No network call, no key. */
-export const stableFx: FxProvider<never, never> = {
-  id: "stablefx",
-  quote: async () => ({ ok: false, message: NEEDS_STABLEFX }),
-  confirm: async () => ({ ok: false, message: NEEDS_STABLEFX }),
-};
+/** Circle StableFX's own minimum per quote and trade, as its sandbox reports it (3 Dec 2026). */
+export const STABLEFX_MIN = "2.00";
+const STABLEFX_NO_TRADES = "StableFX trades start at 2 USDC, and this app's limit is 1 USDC per payment, so StableFX trading is not switched on. The price is shown for comparison only.";
+
+export interface FxProviderInfo {
+  id: FxProviderId;
+  label: string;
+  quotes: boolean;
+  trades: boolean;
+  needs: string | null;
+}
+/** What the screen lists. StableFX prices only when a sandbox key is present; it never trades in this app. */
+export function fxProviders(stableFxKey: boolean): FxProviderInfo[] {
+  return [
+    { id: "appkit-swap", label: "Priced by App Kit swap", quotes: true, trades: true, needs: null },
+    stableFxKey
+      ? { id: "stablefx", label: "Priced by Circle StableFX (sandbox)", quotes: true, trades: false, needs: STABLEFX_NO_TRADES }
+      : { id: "stablefx", label: "Circle StableFX", quotes: false, trades: false, needs: NEEDS_STABLEFX },
+  ];
+}
+
+export interface StableFxPrice {
+  quoteId: string;
+  rate: string;
+  sold: string;
+  bought: string;
+  fee: string;
+  expiresAt: string | null;
+}
+const DEC = /^\d+(\.\d+)?$/;
+/** Reads Circle's quote answer exactly. Anything missing, negative or in the wrong currency gives null. */
+export function parseStableFxQuote(raw: unknown, pair: { sell: FxCurrency; buy: FxCurrency }): StableFxPrice | null {
+  const q = raw as { id?: unknown; rate?: unknown; from?: { amount?: unknown; currency?: unknown }; to?: { amount?: unknown; currency?: unknown }; fee?: unknown; expiresAt?: unknown } | null;
+  if (!q || typeof q.id !== "string" || !q.id) return null;
+  const rate = String(q.rate ?? "");
+  const sold = String(q.from?.amount ?? "");
+  const bought = String(q.to?.amount ?? "");
+  if (!DEC.test(rate) || !DEC.test(sold) || !DEC.test(bought)) return null;
+  if (q.from?.currency !== pair.sell || q.to?.currency !== pair.buy) return null;
+  const fee =
+    typeof q.fee === "string" && DEC.test(q.fee)
+      ? q.fee
+      : typeof q.fee === "object" && q.fee && DEC.test(String((q.fee as { amount?: unknown }).amount ?? ""))
+        ? String((q.fee as { amount: unknown }).amount) + " " + String((q.fee as { currency?: unknown }).currency ?? "")
+        : "unknown";
+  return { quoteId: q.id, rate, sold, bought, fee: fee.trim(), expiresAt: typeof q.expiresAt === "string" ? q.expiresAt : null };
+}
+
+type FetchStableFx = (ask: FxAsk) => Promise<({ ok: true } & StableFxPrice) | FxRefusal>;
+/**
+ * The StableFX provider. With no key it refuses. With a key it asks Circle's sandbox for a price (nothing is
+ * committed or signed), refusing amounts under StableFX's own minimum first. Confirming never trades here.
+ */
+export function stableFxProvider(fetchQuote: FetchStableFx | null): FxProvider<StableFxPrice, never> {
+  return {
+    id: "stablefx",
+    async quote(ask) {
+      if (!fetchQuote) return { ok: false, message: NEEDS_STABLEFX };
+      const amount = decimalToWei(ask.amount);
+      if (amount === null || amount < (decimalToWei(STABLEFX_MIN) ?? 0n)) return { ok: false, message: `Circle StableFX prices only from ${STABLEFX_MIN} ${ask.sell}. Enter at least ${STABLEFX_MIN} ${ask.sell} to see its price.` };
+      return fetchQuote(ask);
+    },
+    confirm: async () => ({ ok: false, message: fetchQuote ? STABLEFX_NO_TRADES : NEEDS_STABLEFX }),
+  };
+}
 
 /** Dollars to euros or euros to dollars; anything else is not FX. */
 export function fxPair(sell: string, buy: string): { sell: FxCurrency; buy: FxCurrency } | null {

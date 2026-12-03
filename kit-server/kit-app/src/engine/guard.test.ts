@@ -148,6 +148,15 @@ test("the app signs a contract call directly in exactly one place, and only call
   assert.match(batch, /target: USDC_ERC20, allowFailure: false/, "only USDC, and all or nothing");
 });
 
+test("only the engine reads the StableFX key, and it only ever talks to Circle's sandbox for prices", () => {
+  for (const f of all.filter((f) => f.path !== ENGINE)) assert.ok(!/CIRCLE_STABLEFX_API_KEY|env\.stablefx|api-sandbox\.circle\.com/.test(f.text), f.path + " must not touch the StableFX key or API");
+  const engine = all.find((f) => f.path === ENGINE)!.text;
+  assert.match(engine, /const STABLEFX_API = "https:\/\/api-sandbox\.circle\.com\/v1\/exchange\/stablefx";/, "sandbox only");
+  assert.ok(!/api\.circle\.com\/v1\/exchange/.test(engine.replace("api-sandbox.circle.com", "")), "never the live StableFX API");
+  assert.deepEqual([...engine.matchAll(/STABLEFX_API \+ "([^"]+)"/g)].map((m) => m[1]), ["/quotes"], "only prices are asked for: no trades, no funding");
+  assert.match(engine, /type: "reference"/, "a price-only quote, which commits nothing");
+});
+
 test("the engine uses only the named earn and borrow calls", () => {
   const engine = all.find((f) => f.path === ENGINE)!.text;
   const used = (ns: string) => [...new Set([...engine.matchAll(new RegExp(`\\.${ns}\\.(\\w+)`, "g"))].map((m) => m[1]!))].sort();

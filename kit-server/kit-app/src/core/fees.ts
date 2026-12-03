@@ -22,3 +22,8 @@ export function sentFees(page: unknown, wallet: string, afterBlock: number): Sen
   }
   return out;
 }
+
+/** A transaction's fee from its receipt, but only if this wallet sent it. Another wallet's fee is not ours. */
+export function feeIfSentBy(r: { from: string; gasUsed: bigint; effectiveGasPrice: bigint }, wallet: string): bigint | null {
+  return r.from.toLowerCase() === wallet.toLowerCase() ? r.gasUsed * r.effectiveGasPrice : null;
+}
