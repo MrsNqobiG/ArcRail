@@ -58,15 +58,15 @@ test("rate limit: each address gets a fixed number of public requests per minute
   assert.equal(r.allow("1.1.1.1", t0 + 60_001), true, "a new minute resets it");
 });
 
-test("rate limit: a full table never resets live counters; expired ones go first, then new addresses wait", async () => {
+test("rate limit: a full table never resets live counters, and newcomers share an overflow allowance instead of being locked out", async () => {
   const { RateWindow } = await import("./tunnelgate.ts");
-  const r = new RateWindow(1, 60_000, 2);
+  const r = new RateWindow(1, 60_000, 2, 3);
   const t0 = 5_000_000;
   assert.equal(r.allow("a", t0), true);
   assert.equal(r.allow("b", t0), true);
-  assert.equal(r.allow("c", t0), false, "table full of live entries: the new address is refused, not everyone reset");
   assert.equal(r.allow("a", t0), false, "a's counter survived");
-  assert.equal(r.allow("c", t0 + 60_001), true, "expired entries are swept, then c fits");
+  assert.deepEqual([r.allow("c", t0), r.allow("d", t0), r.allow("e", t0), r.allow("f", t0)], [true, true, true, false], "table full: newcomers share 3");
+  assert.equal(r.allow("g", t0 + 60_001), true, "expired entries are swept, then g gets its own place");
 });
 
 test("clientAddress: the proxy's own entry (right-most) is used; a client cannot pick its own address", async () => {

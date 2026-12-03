@@ -63,10 +63,14 @@ export class RateWindow {
   private readonly max: number;
   private readonly windowMs: number;
   private readonly maxKeys: number;
-  constructor(max: number, windowMs: number, maxKeys = 10_000) {
+  private readonly overflowMax: number;
+  private overflow = { start: 0, n: 0 };
+  /** `overflowMax`: what all newcomers share while the table is full of live visitors (none are locked out, none reset). */
+  constructor(max: number, windowMs: number, maxKeys = 10_000, overflowMax = max * 50) {
     this.max = max;
     this.windowMs = windowMs;
     this.maxKeys = maxKeys;
+    this.overflowMax = overflowMax;
   }
   allow(who: string, now = Date.now()): boolean {
     const h = this.hits.get(who);
@@ -76,7 +80,12 @@ export class RateWindow {
     }
     if (!h && this.hits.size >= this.maxKeys) {
       for (const [k, v] of this.hits) if (now - v.start > this.windowMs) this.hits.delete(k); // sweep expired only
-      if (this.hits.size >= this.maxKeys) return false; // still full of live visitors: refuse the newcomer, reset nobody
+      if (this.hits.size >= this.maxKeys) {
+        // Still full of live visitors: newcomers share one overflow allowance. Nobody is reset, nobody locked out for long.
+        if (now - this.overflow.start > this.windowMs) this.overflow = { start: now, n: 0 };
+        this.overflow.n += 1;
+        return this.overflow.n <= this.overflowMax;
+      }
     }
     this.hits.set(who, { start: now, n: 1 });
     return true;
