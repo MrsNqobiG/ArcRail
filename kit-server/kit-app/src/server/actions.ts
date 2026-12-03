@@ -117,8 +117,22 @@ async function chainSpent(): Promise<bigint | null> {
     const main = kitWallet();
     const wallets = [main.ok ? main.address : null, loanWallet(), keyWallet()].filter((w): w is `0x${string}` => !!w);
     return chainOutflowWei(await hourOutflows([...new Set(wallets)], (await arcTokens()).eurc));
-  } catch {
+  } catch (e) {
+    // Kept so a refusal can say why. Long hex (keys, hashes) and URLs are removed before it is shown.
+    lastChainError = String(e instanceof Error ? e.message : e).replace(/0x[0-9a-fA-F]{16,}/g, "0x…").replace(/https?:\/\/\S+/g, "(node)").replace(/\s+/g, " ").slice(0, 160);
+    console.error("chain spend check failed:", lastChainError);
     return null;
+  }
+}
+let lastChainError = "";
+/** takeCap with this hour's chain reading; when the chain could not be read, the refusal says what Arc answered. */
+async function takeCapNow(wei: bigint): Promise<void> {
+  const chain = await chainSpent();
+  try {
+    takeCap(wei, chain);
+  } catch (e) {
+    if (chain === null && lastChainError) throw new Error(`${e instanceof Error ? e.message : String(e)} (Arc said: ${lastChainError})`);
+    throw e;
   }
 }
 const text = (v: unknown, max = 200) => (typeof v === "string" ? v.trim().slice(0, max) : "");
@@ -285,7 +299,7 @@ export async function confirmPayout(body: Record<string, unknown>) {
   change((s) => beginPayout(s, { id, to: r.to, wei: r.wei, now: Date.now() }));
   let outcome;
   try {
-    takeCap(r.wei, await chainSpent());
+    await takeCapNow(r.wei);
     outcome = await sendPayout(r.to, r.kit);
   } catch (e) {
     outcome = { status: "failed" as const, reason: e instanceof Error ? e.message.slice(0, 200) : "The pay-out was refused." };
@@ -386,7 +400,7 @@ export async function swapConfirm(body: Record<string, unknown>) {
   let outcome: ActionOutcome;
   try {
     step("check", "doing");
-    takeCap(r.capWei, await chainSpent());
+    await takeCapNow(r.capWei);
     step("send", "doing");
     outcome = await swapTokens(r.tokenIn, r.tokenOut, r.kit, r.slippageBps, r.retryOf !== undefined);
   } catch (e) {
@@ -448,7 +462,7 @@ export async function depositConfirm(body: Record<string, unknown>) {
   let outcome: ActionOutcome;
   try {
     step("check", "doing");
-    takeCap(r.wei, await chainSpent());
+    await takeCapNow(r.wei);
     step("check", "done");
     // The kit's own step events (kit.on) drive the middle step.
     const sent = await depositShared(r.kit, (name) => {
@@ -558,7 +572,7 @@ export async function spendConfirm(body: Record<string, unknown>) {
   let outcome: ActionOutcome;
   try {
     step("check", "doing");
-    takeCap(r.wei, await chainSpent());
+    await takeCapNow(r.wei);
     live.set(id, completeStep(live.get(id)!, "check"));
     const sent = await spendShared(r.to, r.chain, r.kit, r.delivery, onKitEvent(id));
     outcome = sent.status === "sent" ? { ...sent, status: "done" } : sent;
@@ -619,7 +633,7 @@ export async function bridgeConfirm(body: Record<string, unknown>) {
   let outcome: ActionOutcome;
   try {
     step("check", "doing");
-    takeCap(r.wei, await chainSpent());
+    await takeCapNow(r.wei);
     live.set(id, completeStep(live.get(id)!, "check"));
     outcome = await bridgeIn(r.from, r.kit, onKitEvent(id), loanKey(id));
   } catch (e) {
@@ -706,7 +720,7 @@ export async function earnConfirm(body: Record<string, unknown>) {
     step("check", "doing");
     let sent;
     if (r.direction === "in") {
-      takeCap(r.wei, await chainSpent());
+      await takeCapNow(r.wei);
       live.set(id, completeStep(live.get(id)!, "check"));
       sent = await earnDeposit(r.vault, r.kit, onKitEvent(id), loanKey(id));
     } else {
@@ -860,7 +874,7 @@ export async function loanRepay(body: Record<string, unknown>) {
   const r = await repayReview(body);
   if (!r.ok) return { ok: false as const, message: r.message };
   return runLoan(id, { id, kind: "loan-repay", wei: r.wei, capWei: r.wei, loan: r.loanId, now: Date.now() }, async () => {
-    takeCap(r.wei, await chainSpent());
+    await takeCapNow(r.wei);
     live.set(id, completeStep(live.get(id)!, "check"));
     return await repayLoan(r.loanId, r.kit, loanKey(id), onKitEvent(id));
   });
@@ -892,7 +906,7 @@ export async function loanClose(body: Record<string, unknown>) {
   const r = await closeReview(body);
   if (!r.ok) return r;
   return runLoan(id, { id, kind: "loan-close", wei: r.wei, capWei: r.wei, loan: r.loanId, now: Date.now() }, async () => {
-    takeCap(r.wei, await chainSpent());
+    await takeCapNow(r.wei);
     live.set(id, completeStep(live.get(id)!, "check"));
     return await closeLoan(r.loanId, loanKey(id), onKitEvent(id));
   });
@@ -954,7 +968,7 @@ export async function sellConfirm(body: Record<string, unknown>) {
   if (!v.ok) return v;
   // Stored at 18 decimals like every other amount: one cirBTC unit (8 decimals) is 10^10 wei.
   return runSimple(id, { id, kind: "swap", wei: v.r.sats * 10n ** 10n, capWei: v.r.capWei, tokenIn: "CIRBTC", tokenOut: "USDC", slippageBps: DEFAULT_SLIPPAGE_BPS, now: Date.now() }, SIMPLE_STEPS, async () => {
-    takeCap(v.r.capWei, await chainSpent());
+    await takeCapNow(v.r.capWei);
     checked(id);
     // "true" marks it as not retryable: selling cirBTC never offers the wider-price retry.
     return await swapTokens("CIRBTC", "USDC", v.r.kit, DEFAULT_SLIPPAGE_BPS, true);
@@ -991,7 +1005,7 @@ export async function outConfirm(body: Record<string, unknown>) {
   const r = await bridgeOutReview(body);
   if (!r.ok) return { ok: false as const, message: r.message };
   return runSimple(id, { id, kind: "bridge-out", wei: r.wei, capWei: r.wei, chain: r.to, now: Date.now() }, BRIDGE_OUT_STEPS, async () => {
-    takeCap(r.wei, await chainSpent());
+    await takeCapNow(r.wei);
     checked(id);
     return await bridgeOut(r.to, r.kit, onKitEvent(id), loanKey(id));
   });
@@ -1047,7 +1061,7 @@ export async function depositFromConfirm(body: Record<string, unknown>) {
   const r = await fromChainReview(body);
   if (!r.ok) return { ok: false as const, message: r.message };
   return runSimple(id, { id, kind: "deposit-from", wei: r.wei, capWei: r.wei, chain: r.from, now: Date.now() }, DEPOSIT_STEPS, async () => {
-    takeCap(r.wei, await chainSpent());
+    await takeCapNow(r.wei);
     checked(id);
     return sentToDone(await depositFromChain(r.from, r.kit, onKitEvent(id)));
   });
@@ -1061,7 +1075,7 @@ export async function earnFromConfirm(body: Record<string, unknown>) {
   const vault = (await vaults().catch(() => [])).find((v) => v.address.toLowerCase() === text(body.vault, 60).toLowerCase());
   if (!vault) return { ok: false as const, message: "Pick a vault from the list." };
   return runSimple(id, { id, kind: "earn-from", wei: r.wei, capWei: r.wei, chain: r.from, vault: vault.address, now: Date.now() }, SIMPLE_STEPS, async () => {
-    takeCap(r.wei, await chainSpent());
+    await takeCapNow(r.wei);
     checked(id);
     // The fee Circle may take for the fast route is capped at a tenth of the amount.
     const started = await earnDepositFrom(r.from, vault.address, r.kit, maxFeeFor(r.wei));
@@ -1100,7 +1114,7 @@ export async function depositForConfirm(body: Record<string, unknown>) {
   const stop = screenStop(await screenFor(r.to, r.wei, true), body.reviewed);
   if (stop) return { ok: false as const, message: stop };
   return runSimple(id, { id, kind: "deposit-for", wei: r.wei, capWei: r.wei, to: r.to, now: Date.now() }, SIMPLE_STEPS, async () => {
-    takeCap(r.wei, await chainSpent());
+    await takeCapNow(r.wei);
     checked(id);
     return sentToDone(await depositForAccount(r.to, r.kit));
   });
@@ -1211,7 +1225,7 @@ export async function loanFund(body: Record<string, unknown>) {
   const r = await fundReview(body);
   if (!r.ok) return r;
   return runSimple(id, { id, kind: "loan-fund", wei: r.wei, capWei: r.wei, to: r.to, now: Date.now() }, SIMPLE_STEPS, async () => {
-    takeCap(r.wei, await chainSpent());
+    await takeCapNow(r.wei);
     checked(id);
     return sentToDone(await sendPayout(r.to, r.kit, "main"));
   });
@@ -1236,7 +1250,7 @@ export async function loanSweep(body: Record<string, unknown>) {
   const r = await sweepReview(body);
   if (!r.ok) return r;
   return runSimple(id, { id, kind: "loan-sweep", wei: r.wei, capWei: r.wei, to: r.to, now: Date.now() }, SIMPLE_STEPS, async () => {
-    takeCap(r.wei, await chainSpent());
+    await takeCapNow(r.wei);
     checked(id);
     return sentToDone(await sendPayout(r.to, r.kit, r.who));
   });
@@ -1264,7 +1278,7 @@ export async function loanBuy(body: Record<string, unknown>) {
   const r = await buyReview(body);
   if (!r.ok) return r;
   return runSimple(id, { id, kind: "loan-buy", wei: r.wei, capWei: r.capWei, tokenIn: "USDC", tokenOut: "CIRBTC", now: Date.now() }, SIMPLE_STEPS, async () => {
-    takeCap(r.capWei, await chainSpent());
+    await takeCapNow(r.capWei);
     checked(id);
     return await swapTokens("USDC", "CIRBTC", r.kit, r.slippageBps, true, "loan");
   });
@@ -1370,7 +1384,7 @@ export async function loanTake(body: Record<string, unknown>) {
   if (!v.ok) return v;
   return runSimple(id, { id, kind: "loan-take", wei: v.r.sats * 10n ** 10n, capWei: v.r.capWei, loan: v.r.loanId, now: Date.now() }, LOAN_STEPS, async () => {
     // Any repayment the kit bundles in is outgoing money, so it is reserved against the hour limit.
-    takeCap(v.r.capWei, await chainSpent());
+    await takeCapNow(v.r.capWei);
     checked(id);
     return await takeCollateral(v.r.loanId, v.r.kit, loanKey(id), onKitEvent(id));
   });
@@ -1451,7 +1465,7 @@ export async function billPay(body: Record<string, unknown>) {
   return runSimple(id, { id, kind: "bill-pay", wei: bill.wei, capWei: bill.wei, to: bill.to, now: Date.now() }, SIMPLE_STEPS, async () => {
     // Held before anything is sent, and freed only on a clear answer, so an unclear payment is never sent twice.
     await holdBills([bill.id], id);
-    takeCap(bill.wei, await chainSpent());
+    await takeCapNow(bill.wei);
     checked(id);
     const sent = await sendPayout(bill.to, bill.kit, "main");
     // The bill is marked paid only when the payment is known to have gone out.
@@ -1505,7 +1519,7 @@ export async function batchPay(body: Record<string, unknown>) {
     if (why) return { status: "failed", reason: "The network would refuse this batch, so nothing was sent. " + why };
     for (const p of payments) await screenFor(p.to, p.wei, true);
     await holdBills(payments.map((p) => p.id), id);
-    takeCap(totalWei, await chainSpent());
+    await takeCapNow(totalWei);
     checked(id);
     const sent = await batchSend(payments, loanKey(id));
     // The bills are marked paid only when the one transaction is known to have gone through. All or none.
@@ -1546,7 +1560,7 @@ export async function refundPay(body: Record<string, unknown>) {
   const stop = screenStop(await screenFor(v.to, v.wei, true), body.reviewed);
   if (stop) return { ok: false as const, message: stop };
   return runSimple(id, { id, kind: "refund", wei: v.wei, capWei: v.wei, to: v.to, now: Date.now() }, SIMPLE_STEPS, async () => {
-    takeCap(v.wei, await chainSpent());
+    await takeCapNow(v.wei);
     checked(id);
     const sent = await sendPayout(v.to, v.kit, "main");
     // Sales go down only when the refund is known to have gone out.
@@ -1666,7 +1680,7 @@ export async function jobStep(body: Record<string, unknown>) {
     const held = await balanceOf(wallet.address);
     if (held === null || held < wei + 50_000_000_000_000_000n) return { ok: false as const, message: "Not enough USDC. The job's pay plus a 0.05 USDC fee reserve must be in the wallet." };
     return runSimple(id, { id, kind: "job-fund", wei, capWei: wei, now: Date.now() }, SIMPLE_STEPS, async () => {
-      takeCap(wei, await chainSpent());
+      await takeCapNow(wei);
       checked(id);
       return sentToDone(await jobFund(jobId, wei, loanKey(id)));
     });
@@ -1738,7 +1752,7 @@ export async function contractStep(body: Record<string, unknown>) {
     const held = await balanceOf(wallet.address);
     if (held === null || held < wei + 50_000_000_000_000_000n) return { ok: false as const, message: "Not enough USDC. The stake plus a 0.05 USDC fee reserve must be in the wallet." };
     return runSimple(id, { id, kind: "contract-bet", wei, capWei: wei, to: own.address, now: Date.now() }, SIMPLE_STEPS, async () => {
-      takeCap(wei, await chainSpent());
+      await takeCapNow(wei);
       checked(id);
       return sentToDone(await ownStake(call, owned, loanKey(id)));
     });
