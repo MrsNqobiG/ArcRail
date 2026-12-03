@@ -413,6 +413,7 @@ export const PARTS: readonly Part[] = [
       "src/lib/poc/apiguard.test.ts",
       "src/lib/poc/chain.server.test.ts",
       "src/lib/poc/store.test.ts",
+      "src/lib/poc/intentid.test.ts",
     ],
     fns: [
       { name: "handlePocApi", does: "Sends every /api/poc request to the right place." },

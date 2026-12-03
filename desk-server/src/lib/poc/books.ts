@@ -531,11 +531,13 @@ export function createIntentCovering(b: Books, owed: bigint, label: string, invo
   return createIntent(b, base, label, invoiceId, ttlSec, now, tag);
 }
 
+/** 12 random base-36 characters: a public pay link carries them, so it cannot be guessed from the request's number. */
+const unguessable = () => Array.from(globalThis.crypto.getRandomValues(new Uint8Array(12)), (x) => "0123456789abcdefghijklmnopqrstuvwxyz"[x % 36]).join("");
 export function createIntent(b: Books, base: bigint, label: string, invoiceId?: string, ttlSec = 3600, now = new Date(), fixedTag?: number): Intent {
   if (base % (MICRO * 10000n) !== 0n) throw new Error("Base must be whole cents");
   const tag = fixedTag ?? freeTag(b);
   const intent: Intent = {
-    id: nextId(b, "pi"), invoiceId, base: ws(base), tag, amount: ws(base + BigInt(tag) * MICRO), due: ws(base + BigInt(tag) * MICRO), paid: "0",
+    id: `${nextId(b, "pi")}-${unguessable()}`, invoiceId, base: ws(base), tag, amount: ws(base + BigInt(tag) * MICRO), due: ws(base + BigInt(tag) * MICRO), paid: "0",
     status: "open", expiresAt: new Date(now.getTime() + ttlSec * 1000).toISOString(), createdAt: now.toISOString(), label,
   };
   b.intents.push(intent);
