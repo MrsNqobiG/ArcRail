@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { loanWarnings, maxFeeFor, parseLoanAddress, parseLoanKey, reviewBridgeOut, reviewDelegate, reviewRecoveryStart, reviewSellCirbtc, swapFee, walletChains, type SellInput } from "./more.ts";
+import { loanWarnings, maxFeeFor, loanAddressFrom, pickLoanSca, parseLoanAddress, parseLoanKey, reviewBridgeOut, reviewDelegate, reviewRecoveryStart, reviewSellCirbtc, swapFee, walletChains, type SellInput } from "./more.ts";
 
 const ONE = 10n ** 18n;
 
@@ -116,4 +116,34 @@ test("the smart-contract loan wallet file must hold a proper address, or there i
   const address = "0x" + "ab".repeat(20);
   assert.equal(parseLoanAddress(JSON.stringify({ address })), address);
   for (const bad of ["", "{}", "nope", JSON.stringify({ address: "0x12" }), JSON.stringify({ address: "0x" + "0".repeat(40) })]) assert.equal(parseLoanAddress(bad), null, bad);
+});
+
+test("the loan wallet address comes from the setting when one is given, else from the saved file; a bad setting is never used", () => {
+  const fromSetting = "0x" + "cd".repeat(20);
+  const fromFile = "0x" + "ab".repeat(20);
+  const file = JSON.stringify({ address: fromFile });
+  assert.equal(loanAddressFrom(fromSetting, file), fromSetting);
+  assert.equal(loanAddressFrom(" " + fromSetting + " ", null), fromSetting);
+  assert.equal(loanAddressFrom(undefined, file), fromFile);
+  assert.equal(loanAddressFrom("", file), fromFile);
+  assert.equal(loanAddressFrom("0x12", file), null, "a setting that is not an address stops loans rather than falling back silently");
+  assert.equal(loanAddressFrom("0x" + "0".repeat(40), file), null);
+  assert.equal(loanAddressFrom(undefined, null), null);
+  assert.equal(loanAddressFrom(undefined, "nope"), null);
+});
+
+test("the loan wallet is found among the main wallet's own wallets at Circle: a live smart-contract wallet on Arc, the oldest one", () => {
+  const a = "0x" + "a1".repeat(20);
+  const b = "0x" + "b2".repeat(20);
+  const list = [
+    { address: "0x" + "ee".repeat(20), blockchain: "ARC-TESTNET", accountType: "EOA", state: "LIVE", createDate: "2026-12-01T00:00:00Z" },
+    { address: b, blockchain: "ARC-TESTNET", accountType: "SCA", state: "LIVE", createDate: "2026-12-03T00:00:00Z" },
+    { address: a, blockchain: "ARC-TESTNET", accountType: "SCA", state: "LIVE", createDate: "2026-12-02T00:00:00Z" },
+    { address: "0x" + "c3".repeat(20), blockchain: "BASE-SEPOLIA", accountType: "SCA", state: "LIVE", createDate: "2026-11-01T00:00:00Z" },
+    { address: "0x" + "d4".repeat(20), blockchain: "ARC-TESTNET", accountType: "SCA", state: "FROZEN", createDate: "2026-11-01T00:00:00Z" },
+  ];
+  assert.equal(pickLoanSca(list), a);
+  assert.equal(pickLoanSca(list.slice(0, 1)), null);
+  assert.equal(pickLoanSca([]), null);
+  assert.equal(pickLoanSca([{ address: "0x12", blockchain: "ARC-TESTNET", accountType: "SCA", state: "LIVE" }]), null);
 });

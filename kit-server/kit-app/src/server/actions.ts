@@ -27,6 +27,7 @@ import {
   arcTokens,
   keyWallet,
   loanKind,
+  findLoanWallet,
   addCollateral,
   borrowMore,
   canResumeHeld,
@@ -785,6 +786,7 @@ const LOAN_STEPS = [["check", "Checked against your limits"], ["approve", "Appro
 
 /** The Borrow screen: the market, the cirBTC in the wallet, and open loans with their health. */
 export async function borrowView() {
+  await findLoanWallet();
   const wallet = kitWallet();
   const list = await markets().catch(() => null);
   const market = list?.[0] ?? null;

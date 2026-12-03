@@ -109,6 +109,28 @@ export function parseLoanAddress(text: string): `0x${string}` | null {
   }
 }
 
+/**
+ * Where the loan wallet's address comes from. A hosted copy loses its saved files when it sleeps, so the owner can
+ * give the address (it is not a secret) as the setting KIT_LOAN_SCA. A setting that is present but not a proper
+ * address means no loan wallet: it never falls back silently to another one.
+ */
+export function loanAddressFrom(setting: string | undefined, fileText: string | null): `0x${string}` | null {
+  const s = (setting ?? "").trim();
+  if (s) return parseLoanAddress(JSON.stringify({ address: s }));
+  return fileText === null ? null : parseLoanAddress(fileText);
+}
+
+/**
+ * Picks the loan wallet out of the wallets in the main wallet's own wallet set at Circle: a live smart-contract
+ * wallet on Arc testnet. If there are several, the oldest, so the answer never changes once one exists.
+ */
+export function pickLoanSca(wallets: readonly { address?: string; blockchain?: string; accountType?: string; state?: string; createDate?: string }[]): `0x${string}` | null {
+  const found = wallets
+    .filter((w) => w.blockchain === "ARC-TESTNET" && w.accountType === "SCA" && w.state === "LIVE")
+    .sort((x, y) => String(x.createDate ?? "").localeCompare(String(y.createDate ?? "")))[0];
+  return found ? parseLoanAddress(JSON.stringify({ address: found.address ?? "" })) : null;
+}
+
 /** An address that may be allowed to spend from the shared balance. */
 export function reviewDelegate(p: { address: string; self: string }): Review<{ address: `0x${string}` }> {
   const a = p.address.trim();

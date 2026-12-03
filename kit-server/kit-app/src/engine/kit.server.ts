@@ -6,7 +6,7 @@
  * (takeCap), then calls the kit. The key comes from the repo's .env at run time and never leaves this file.
  * Arc testnet only.
  */
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { basename, join, resolve } from "node:path";
 import type { Hex } from "viem";
 import { privateKeyToAccount } from "viem/accounts";
@@ -18,7 +18,7 @@ import { capCheck, IN_FLIGHT_MS } from "../core/wipe.ts";
 import { bridgeFees, classifyBridge, type BridgeEstimate, type BridgeOutcome, type ChainInfo, type FeeLine } from "../core/bridge.ts";
 import { classifyLoan, type LoanOutcome, type LoanQuote } from "../core/borrow.ts";
 import { pickVaults, positionWei, weiFees, type KitVault, type VaultInfo } from "../core/earn.ts";
-import { parseLoanAddress, parseLoanKey, swapFee, walletChains } from "../core/more.ts";
+import { loanAddressFrom, parseLoanKey, pickLoanSca, swapFee, walletChains } from "../core/more.ts";
 import { classifySend, type SendOutcome } from "../core/outcome.ts";
 import { weiToDecimal } from "../core/rates.ts";
 import type { SharedBalances } from "../core/shared.ts";
@@ -755,10 +755,36 @@ function loanKey(): `0x${string}` | null {
 const LOAN_SCA_FILE = join(DATA_DIR, "kit-app-loan-sca.json");
 function loanSca(): `0x${string}` | null {
   if (VIEW_ONLY || signer().mode !== "circle") return null;
+  let file: string | null = null;
   try {
-    return parseLoanAddress(readFileSync(LOAN_SCA_FILE, "utf8"));
+    file = readFileSync(LOAN_SCA_FILE, "utf8");
   } catch {
-    return null;
+    // No saved file: a hosted copy relies on the setting instead.
+  }
+  return loanAddressFrom(process.env.KIT_LOAN_SCA, file);
+}
+
+/**
+ * A hosted copy loses its saved files when it sleeps. If no loan wallet is known, this asks Circle (read only) for
+ * the smart-contract wallet in the main wallet's own wallet set and saves its address again. Creates nothing.
+ */
+let lookedForLoanSca = 0;
+export async function findLoanWallet(): Promise<void> {
+  if (loanSca() || Date.now() - lookedForLoanSca < 60_000) return;
+  lookedForLoanSca = Date.now();
+  try {
+    const s = VIEW_ONLY ? null : signer();
+    if (s?.mode !== "circle") return;
+    const { initiateDeveloperControlledWalletsClient } = await import("@circle-fin/developer-controlled-wallets");
+    const client = initiateDeveloperControlledWalletsClient({ apiKey: s.apiKey, entitySecret: s.entitySecret });
+    const walletSetId = (await client.listWallets({ address: s.address, blockchain: "ARC-TESTNET" } as never)).data?.wallets?.[0]?.walletSetId;
+    if (!walletSetId) return;
+    const address = pickLoanSca(((await client.listWallets({ walletSetId, blockchain: "ARC-TESTNET" } as never)).data?.wallets ?? []) as never);
+    if (!address) return;
+    mkdirSync(DATA_DIR, { recursive: true });
+    writeFileSync(LOAN_SCA_FILE, JSON.stringify({ note: "kit-app loan wallet: found again at Circle", address }));
+  } catch {
+    // Not found this time: loans stay quote-only and the next look is in a minute.
   }
 }
 
