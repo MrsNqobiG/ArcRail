@@ -6,7 +6,7 @@
  */
 import { randomBytes } from "node:crypto";
 import { createServer, request } from "node:http";
-import { gate, publicPath, RateWindow } from "../src/lib/arcrail/tunnelgate.ts";
+import { clientAddress, gate, publicPath, RateWindow } from "../src/lib/arcrail/tunnelgate.ts";
 
 /** Public paths only: 120 requests a minute per address (an open pay page polls about 15). */
 const publicRate = new RateWindow(120, 60_000);
@@ -22,7 +22,8 @@ createServer((req, res) => {
   // A customer's pay page and its read-only data need no key (tunnelgate.ts publicPath); everything else does.
   const isPublic = publicPath(req.method || "GET", req.url || "/");
   if (isPublic) {
-    const who = String(req.headers["x-forwarded-for"] ?? "").split(",")[0]!.trim() || req.socket.remoteAddress || "?";
+    const fwd = req.headers["x-forwarded-for"];
+    const who = clientAddress(Array.isArray(fwd) ? fwd.join(",") : fwd, req.socket.remoteAddress);
     if (!publicRate.allow(who)) { res.writeHead(429, { "content-type": "text/plain", "retry-after": "60" }).end("Too many requests. Try again in a minute."); return; }
   }
   const g = isPublic ? ({ kind: "pass" } as const) : gate(KEY, req.url || "/", req.headers.cookie);

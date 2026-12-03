@@ -9,6 +9,9 @@ import { confirmText } from "@/app/format";
 import { fmtQty, lineNet, outstanding, qty4Of, WRITE_OFF_LIMIT, type SalesDoc, type Settlement } from "@/lib/poc/books";
 import { fmtExact } from "@/lib/poc/money";
 import { fmtZar } from "@/lib/poc/fiat/fx";
+
+/** A request's public pay link: its id plus the secret that lets a customer open it without the test key. */
+const payHref = (i: { id: string; secret?: string }) => `/pay/${i.id}${i.secret ? `?s=${i.secret}` : ""}`;
 import { nextRepeat } from "@/lib/poc/xero";
 
 export const Route = createFileRoute("/app/sales")({ component: Sales });
@@ -34,8 +37,8 @@ function Sales() {
     if (r) window.open(`/i/${r.token}`, "_blank");
   };
   const payLink = async (d: SalesDoc) => {
-    const i = (await run("Create pay link", () => api<{ id: string }>("sales.payLink", { id: d.id }))) as { id: string } | undefined;
-    if (i) window.open(`/pay/${i.id}`, "_blank");
+    const i = (await run("Create pay link", () => api<{ id: string; secret?: string }>("sales.payLink", { id: d.id }))) as { id: string; secret?: string } | undefined;
+    if (i) window.open(payHref(i), "_blank");
   };
   return (
     <div>
@@ -66,7 +69,7 @@ function Sales() {
               {d.kind === "invoice" && !["draft", "awaiting_approval", "void"].includes(d.status) && (d.shareToken
                 ? <Link to="/i/$id" params={{ id: d.shareToken }} target="_blank" className="px-1 text-xs text-sky-700 hover:underline">online invoice</Link>
                 : <button type="button" className="px-1 text-xs text-sky-700 hover:underline" onClick={() => shareLink(d)}>online invoice</button>)}
-              {d.intentId && <Link to="/pay/$id" params={{ id: d.intentId }} target="_blank" className="px-1 text-xs text-sky-700 hover:underline">pay page</Link>}
+              {d.intentId && <a href={payHref({ id: d.intentId, secret: books.intents.find((x) => x.id === d.intentId)?.secret })} target="_blank" rel="noreferrer" className="px-1 text-xs text-sky-700 hover:underline">pay page</a>}
             </div>,
           ];
           return open === d.id ? [row, [<div className="rounded bg-slate-50 p-3 text-sm">

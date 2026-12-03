@@ -241,7 +241,8 @@ test("public invoice: shows an open payment request, but never creates one", () 
   assert.equal(publicInvoice(b, token).payment, null);
   assert.equal(b.intents.length, before);
   const i = createIntent(b, usdc("0.23"), inv.number, inv.id);
-  assert.deepEqual(publicInvoice(b, token).payment, { intentId: i.id, amount: i.amount, status: "open" });
+  // The invoice link is itself a secret, so it may carry the pay link's secret.
+  assert.deepEqual(publicInvoice(b, token).payment, { intentId: i.id, secret: i.secret, amount: i.amount, status: "open" });
   i.status = "expired";
   assert.equal(publicInvoice(b, token).payment, null);
 });

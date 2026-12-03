@@ -22,7 +22,7 @@ function OnlineInvoice() {
       .catch(() => setFailed(true));
   };
   useEffect(load, [id]);
-  const payUrl = inv?.payment ? `${typeof window === "undefined" ? "" : window.location.origin}/pay/${inv.payment.intentId}` : "";
+  const payUrl = inv?.payment ? `${typeof window === "undefined" ? "" : window.location.origin}/pay/${inv.payment.intentId}${inv.payment.secret ? `?s=${inv.payment.secret}` : ""}` : "";
   useEffect(() => { if (payUrl) QRCode.toDataURL(payUrl, { margin: 1, width: 200 }).then(setQr); }, [payUrl]);
   if (missing) return <Page><p className="text-slate-600">This invoice is not available. Ask the business that sent it for a new link.</p></Page>;
   if (failed) return <Page><ErrorPanel text="The invoice could not be loaded. Check your connection." retry={load} /></Page>;

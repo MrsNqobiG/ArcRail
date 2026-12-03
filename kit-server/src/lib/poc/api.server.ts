@@ -19,7 +19,7 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { engineOutcome, journalRecord } from "./payouts.ts";
 import { capMessage } from "./caps.ts";
-import {
+import { intentSecretOk,
   assess, balance, convertPo, convertQuote, createIntent, createPurchase, createSales, mustPurchase, mustSales,
   beginRefund, markDuplicatePayout, markRefundRefused, mustRefund, nextRefundRequestId, recordRefund, refundStep,
   arcrailNetFees, backfillSettlements, beginBatch, beginSettlement, dueBatches, nextBatchRequestId, recordBatch, refuseBatch, correctPastPayoutGas, beginTransfer, bookTransferGas, recordTransfer, refuseTransfer, expireIntent, writeOffSmallBalance, billNotPayable, expireIntentsOfVoided, routedBills, closePaidRequests, createIntentCovering, enableSettlement, markSettlementRefused, nextSettlementRequestId, recordSettlement, type Settlement, observe, outstanding, reconcile, recordBillPayment, refreshStatus, resolveException, runClose, voidSales, markBillPaidDemo, parseQty, manualJournal, type Books, type Line, usdcHeldForRand, floatBalance, instantPayout, payoutGasNow, type Ccy,
@@ -473,7 +473,9 @@ export async function handlePocApi(request: Request): Promise<Response> {
       if (route[0] === "intent") {
         // The public pay page's only read: one request, no other books.
         await mutate(async (x) => { await autoSync(x); });
-        const v = intentView(load(), route[1] ?? "");
+        const s = url.searchParams.get("s") ?? undefined; // the gate lets public reads through only with a secret
+        const found = load().intents.find((x) => x.id === (route[1] ?? ""));
+        const v = found && intentSecretOk(found, s) ? intentView(load(), found.id) : null;
         return v ? json(v) : json({ error: "This payment request does not exist." }, 404);
       }
       if (route[0] === "pipeline") {
