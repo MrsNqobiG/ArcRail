@@ -6,8 +6,9 @@
  * Fallback: the explorer's address history (top-level transactions only, so it misses routed payments).
  * Arc has deterministic finality: a block, once produced, is final. No confirmation wait.
  */
-import { formatGwei, parseAbiItem } from "viem";
-import { ARC_EXPLORER_API } from "../arcrail/arc-chain.ts";
+import { createPublicClient, formatGwei, http, parseAbiItem } from "viem";
+import { ARC_EXPLORER_API, ARC_RPCS, arcTestnet } from "../arcrail/arc-chain.ts";
+import { firstAnswer } from "../arcrail/anynode.ts";
 import { healthyRpc } from "../arcrail/rpc.ts";
 import { plainError } from "../arcrail/plainerror.ts";
 import { observe, post, type Books, type Observed } from "./books.ts";
@@ -67,9 +68,18 @@ export interface SyncDeps {
   explorerTimeoutMs: number; // per page
   maxPages: number; // 50 items each
 }
+/** One client per Arc node, for log searches: a node that refuses wide ranges (dRPC's free plan) is skipped, not crawled. */
+let perNode: ChainClient[] | undefined;
+const eachNode = () => (perNode ??= ARC_RPCS.map((url) => createPublicClient({ chain: arcTestnet, transport: http(url, { timeout: 8000 }) }) as unknown as ChainClient));
+/** The healthy client for everything, but its log searches ask each node in turn (arcrail/anynode.ts). */
+function withLogsFromAnyNode(base: ChainClient): ChainClient {
+  return new Proxy(base, {
+    get: (t, k) => (k === "getLogs" ? (args: Parameters<ChainClient["getLogs"]>[0]) => firstAnswer(eachNode().map((c) => () => c.getLogs(args))) : Reflect.get(t, k)),
+  });
+}
 const LIVE: SyncDeps = {
   fetch: (...a) => fetch(...a),
-  client: async () => (await healthyRpc()).client as unknown as ChainClient,
+  client: async () => withLogsFromAnyNode((await healthyRpc()).client as unknown as ChainClient),
   logChunk: 2_000, minChunk: 50, maxChunks: 20, tipLag: 5, scanMs: 10_000, explorerTimeoutMs: 8_000, maxPages: 20,
 };
 

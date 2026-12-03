@@ -1,5 +1,5 @@
 import { createFileRoute, Link } from "@tanstack/react-router";
-import { healthWords, shortAddress, showUsd, showUsdc } from "../core/format.ts";
+import { healthWords, shortAddress, showCirbtc, showUsd, showUsdc } from "../core/format.ts";
 import type { MoneyAction, Payout, PayRequest, Received } from "../core/state.ts";
 import { useLoad } from "../call.ts";
 import { Button, Card, Notice, Pill, Shell } from "../ui.tsx";
@@ -14,6 +14,7 @@ interface HomeData {
   totalWei: string | null;
   pendingWei: string | null;
   eurcWei: string | null;
+  cirbtcSats: string | null;
   eurcUsdWei: string | null;
   vaultWei: string | null;
   loanWarnings: { loanId: string; band: string | null; urgent: boolean }[] | null;
@@ -78,6 +79,12 @@ function Home() {
                 <dd className="text-xs text-haze">about {showUsd(data.eurcUsdWei)}</dd>
               </Link>
             </dl>
+            {data.cirbtcSats !== "0" && (
+              <p className="mt-3 text-sm text-mist">
+                Also holds {showCirbtc(data.cirbtcSats)} cirBTC (bitcoin on Arc, used to back loans), not counted above.{" "}
+                <Link to="/borrow" className="text-sky underline">Borrow</Link>
+              </p>
+            )}
             {data.vaultWei !== "0" && (
               <p className="mt-3 text-sm text-mist">
                 Plus{" "}

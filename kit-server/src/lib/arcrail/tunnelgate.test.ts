@@ -27,3 +27,32 @@ test("gate: the cookie lets every later request through; nothing else does", () 
 test("gate: refuses to run with a short key", () => {
   assert.throws(() => gate("short", "/", undefined));
 });
+
+test("publicPath: a customer's pay page and the reads it makes are open; nothing that spends or lists is", async () => {
+  const { publicPath } = await import("./tunnelgate.ts");
+  // Open: the customer pages and their read-only data, plus the page's own files.
+  for (const [m, p] of [["GET", "/pay/pi_00153"], ["GET", "/pay/tpgq095skd"], ["GET", "/i/Zk3_x9QmA7bTq2LwVn8RpA"], ["GET", "/api/poc/intent/pi_00153-abcdefghijkl"], ["GET", "/api/poc/public-invoice/Zk3_x9QmA7bTq2LwVn8RpA"], ["POST", "/api/requestView"], ["GET", "/assets/index-abc.js"], ["GET", "/favicon.svg"], ["GET", "/healthz"]] as const) {
+    assert.equal(publicPath(m, p), true, `${m} ${p} should be open`);
+  }
+  // Closed: the merchant app, every action that moves money, and anything sneaky.
+  for (const [m, p] of [["GET", "/app"], ["GET", "/"], ["GET", "/api/status?fresh=1"], ["GET", "/api/poc/public-invoice/short"], ["POST", "/api/poc/action"], ["POST", "/api/poc"], ["POST", "/api/send"], ["GET", "/api/poc/books"],
+    ["POST", "/api/payOut"], ["GET", "/pay/../app"], ["GET", "/pay/a/b"], ["POST", "/pay/x"], ["GET", "/api/poc/intent/../books"], ["GET", "/i/"], ["POST", "/api/requestView/x"], ["GET", "/.env"], ["GET", "/assets/../.env"]] as const) {
+    assert.equal(publicPath(m, p), false, `${m} ${p} must need the key`);
+  }
+});
+
+test("publicPath: desk payment data is public only for unguessable ids; old sequential ids need the key", async () => {
+  const { publicPath } = await import("./tunnelgate.ts");
+  assert.equal(publicPath("GET", "/api/poc/intent/pi_00154-k3j9x0a7q2mz"), true);
+  assert.equal(publicPath("GET", "/api/poc/intent/pi_00153"), false);
+  assert.equal(publicPath("GET", "/api/poc/intent/pi_00154-short"), false);
+});
+
+test("rate limit: each address gets a fixed number of public requests per minute", async () => {
+  const { RateWindow } = await import("./tunnelgate.ts");
+  const r = new RateWindow(3, 60_000);
+  const t0 = 1_000_000;
+  assert.deepEqual([r.allow("1.1.1.1", t0), r.allow("1.1.1.1", t0), r.allow("1.1.1.1", t0), r.allow("1.1.1.1", t0)], [true, true, true, false]);
+  assert.equal(r.allow("2.2.2.2", t0), true, "another address has its own allowance");
+  assert.equal(r.allow("1.1.1.1", t0 + 60_001), true, "a new minute resets it");
+});

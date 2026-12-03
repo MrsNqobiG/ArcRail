@@ -17,8 +17,8 @@ function GetPaid() {
     setBusy(true);
     setError(null);
     try {
-      const { id } = await call<{ id: string }>("createRequest", { amount, note });
-      await navigate({ to: "/pay/$id", params: { id } });
+      const { id, secret } = await call<{ id: string; secret: string }>("createRequest", { amount, note });
+      await navigate({ to: "/pay/$id", params: { id }, search: { s: secret } });
     } catch (err) {
       setError(err instanceof Error ? err.message : "Something went wrong.");
       setBusy(false);

@@ -79,3 +79,10 @@ export const KIND: Record<string, string> = {
   "loan-add": "Add collateral",
   "loan-take": "Take collateral back",
 };
+
+/** cirBTC has 8 decimals; amounts arrive as whole units ("sats") in a string. Unknown stays unknown. */
+export function showCirbtc(sats: string | null | undefined): string {
+  if (sats === null || sats === undefined) return "unknown";
+  const v = BigInt(sats);
+  return `${v / 100_000_000n}.${(v % 100_000_000n).toString().padStart(8, "0")}`;
+}

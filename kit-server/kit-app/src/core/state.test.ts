@@ -7,6 +7,7 @@ import {
   finishPayout,
   matchIncoming,
   newRequest,
+  requestVisible,
   type Incoming,
 } from "./state.ts";
 
@@ -104,4 +105,27 @@ test("a wallet is known only if the app paid it or it settled a payment request;
   ]);
   s = { ...s, payouts: [{ id: "p1", to: "0x4444444444444444444444444444444444444444", wei: "1", createdAt: NOW, status: "sent" }, { id: "p2", to: "0x5555555555555555555555555555555555555555", wei: "1", createdAt: NOW, status: "failed" }] };
   assert.deepEqual(knownPayees(s), [customer, "0x4444444444444444444444444444444444444444"]);
+});
+
+test("a request made with a link secret keeps it, and only that exact secret opens it publicly", () => {
+  const secret = "s3cr3tS3cr3tS3cr3tS3cr3t";
+  const s = newRequest(emptyState(), { id: "p1", amount: "0.5", note: "", now: NOW, secret });
+  const r = s.requests[0]!;
+  assert.equal(r.secret, secret);
+  assert.equal(requestVisible(r, secret), true);
+  assert.equal(requestVisible(r, secret.slice(0, -1) + "X"), false);
+  assert.equal(requestVisible(r, ""), false);
+  assert.equal(requestVisible(r, undefined), false);
+});
+
+test("a request made before link secrets existed is never opened publicly", () => {
+  const s = newRequest(emptyState(), { id: "p2", amount: "0.5", note: "", now: NOW });
+  assert.equal(s.requests[0]!.secret, undefined);
+  assert.equal(requestVisible(s.requests[0]!, ""), false);
+  assert.equal(requestVisible(s.requests[0]!, "anything"), false);
+});
+
+test("a link secret must be long and plain enough to be unguessable and safe in a link", () => {
+  assert.throws(() => newRequest(emptyState(), { id: "p3", amount: "0.5", note: "", now: NOW, secret: "short" }));
+  assert.throws(() => newRequest(emptyState(), { id: "p4", amount: "0.5", note: "", now: NOW, secret: "has spaces and /slashes/ in it ok" }));
 });

@@ -20,7 +20,7 @@ import { reviewPayout } from "../core/payout.ts";
 import { completeStep, failCurrent, mark, startProgress, stepFromEvent, type Progress, type StepState } from "../core/progress.ts";
 import { decimalToWei, usdValue } from "../core/rates.ts";
 import { reviewDeposit, reviewSpendQuote, sumShared } from "../core/shared.ts";
-import { beginPayout, finishPayout, knownPayees, matchIncoming, newRequest, type State } from "../core/state.ts";
+import { beginPayout, finishPayout, knownPayees, matchIncoming, newRequest, requestVisible, type PayRequest, type State } from "../core/state.ts";
 import { fileStore, withLock } from "../core/store.ts";
 import { DEFAULT_SLIPPAGE_BPS, RETRY_SLIPPAGE_BPS, reviewSwap } from "../core/swap.ts";
 import {
@@ -168,20 +168,25 @@ const rates = () => cached("rates", 60_000, tokenRates).catch(() => ({ usdc: nul
 const shared = (address: string) =>
   cached("shared:" + address, 10_000, async () => sumShared(await sharedBalances(address))).catch(() => null);
 const eurcOf = (address: `0x${string}`) => arcTokens().then((t) => tokenBalance(t.eurc, address), () => null);
+/** cirBTC in whole units (8 decimals). null when the token or balance could not be read. */
+const cirbtcOf = (address: `0x${string}`) =>
+  markets().then((m) => (m[0] ? tokenUnits(m[0].collateralAddress, address) : null), () => null);
 
 export async function home() {
   const wallet = kitWallet();
   const address = wallet.ok ? wallet.address : null;
   let arcWei: bigint | null = null;
   let eurcWei: bigint | null = null;
+  let cirbtcSats: bigint | null = null;
   let unified: bigint | null = null;
   let pending: bigint | null = null;
   let synced = true;
   const price = await rates();
   if (address) {
-    const [a, e, sh, sy] = await Promise.all([balanceOf(address), eurcOf(address), shared(address), sync(address)]);
+    const [a, e, sh, sy, c] = await Promise.all([balanceOf(address), eurcOf(address), shared(address), sync(address), cirbtcOf(address)]);
     arcWei = a;
     eurcWei = e;
+    cirbtcSats = c;
     unified = sh?.confirmedWei ?? null;
     pending = sh?.pendingWei ?? null;
     synced = sy;
@@ -198,6 +203,8 @@ export async function home() {
     pendingWei: str(pending),
     totalWei: str(usdcTotal),
     eurcWei: str(eurcWei),
+    /** cirBTC held, in whole units (8 decimals). Shown apart; not counted in the dollar totals. */
+    cirbtcSats: str(cirbtcSats),
     usdcUsdWei: str(usdcUsd),
     arcUsdWei: str(arcWei === null ? null : usdValue(arcWei, price.usdc)),
     unifiedUsdWei: str(unified === null ? null : usdValue(unified, price.usdc)),
@@ -225,21 +232,22 @@ export async function createRequest(body: Record<string, unknown>) {
   const id = newId();
   const block = store.read().cursor ?? (await latestBlock().catch(() => null));
   if (block === null) throw new Error("Arc testnet could not be reached, so the request was not created. Try again.");
-  change((s) => ({ ...newRequest(s, { id, amount: text(body.amount, 30), note: text(body.note), now: Date.now() }), cursor: s.cursor ?? block }));
-  return { id };
+  // The pay link's secret: without it the public pay page shows nothing (state.requestVisible).
+  const secret = randomBytes(18).toString("base64url");
+  change((s) => ({ ...newRequest(s, { id, amount: text(body.amount, 30), note: text(body.note), now: Date.now(), secret }), cursor: s.cursor ?? block }));
+  return { id, secret };
 }
 
-export async function requestView(body: Record<string, unknown>) {
-  const id = text(body.id, 30);
-  const wallet = kitWallet();
-  if (wallet.ok) await sync(wallet.address);
-  const request = store.read().requests.find((r) => r.id === id);
-  if (!request || !wallet.ok) return { request: null };
-  const call = encodeMemoPayment({ to: wallet.address, valueWei: BigInt(request.wei), memoId: memoIdFrom(request.ref), memoText: request.note || undefined });
+/** What a pay page shows for one request. `merchant` adds the link secret, for the keyed app only. */
+async function payView(request: PayRequest, address: `0x${string}`, merchant: boolean) {
+  const call = encodeMemoPayment({ to: address, valueWei: BigInt(request.wei), memoId: memoIdFrom(request.ref), memoText: request.note || undefined });
+  const { secret, ...shown } = request;
   return {
-    request,
-    address: wallet.address,
-    qr: await QRCode.toDataURL(wallet.address, { margin: 1, width: 220 }),
+    request: shown,
+    /** Only for the merchant: the secret that makes the shareable link. null for requests made before links had one. */
+    secret: merchant ? (secret ?? null) : undefined,
+    address,
+    qr: await QRCode.toDataURL(address, { margin: 1, width: 220 }),
     explorer: ARC_EXPLORER,
     /** For a customer's own browser wallet: one call to Arc's Memo contract that pays and carries the reference. */
     walletCall: {
@@ -254,6 +262,30 @@ export async function requestView(body: Record<string, unknown>) {
       },
     },
   };
+}
+
+/**
+ * The PUBLIC pay page (open at the key gate). Shows a request only with its link's exact secret; otherwise
+ * nothing, the same answer as for a request that does not exist.
+ */
+export async function requestView(body: Record<string, unknown>) {
+  const id = text(body.id, 30);
+  const wallet = kitWallet();
+  const request = store.read().requests.find((r) => r.id === id);
+  if (!request || !wallet.ok || !requestVisible(request, text(body.s, 80))) return { request: null };
+  await sync(wallet.address);
+  const fresh = store.read().requests.find((r) => r.id === id) ?? request;
+  return payView(fresh, wallet.address, false);
+}
+
+/** The merchant's own view of a request, behind the key gate: any request, with its share link's secret. */
+export async function merchantRequestView(body: Record<string, unknown>) {
+  const id = text(body.id, 30);
+  const wallet = kitWallet();
+  if (wallet.ok) await sync(wallet.address);
+  const request = store.read().requests.find((r) => r.id === id);
+  if (!request || !wallet.ok) return { request: null };
+  return payView(request, wallet.address, true);
 }
 
 async function review(to: string, amount: string) {
@@ -1858,6 +1890,7 @@ const ALL_ACTIONS = {
   home,
   createRequest,
   requestView,
+  merchantRequestView,
   quotePayout,
   confirmPayout,
   progress,

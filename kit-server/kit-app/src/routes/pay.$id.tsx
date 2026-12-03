@@ -5,10 +5,17 @@ import type { PayRequest } from "../core/state.ts";
 import { useLoad } from "../call.ts";
 import { Button, Card, Notice, Pill, Shell } from "../ui.tsx";
 
-export const Route = createFileRoute("/pay/$id")({ component: Pay });
+/** `s` is the pay link's secret. With it, anyone with the link sees the request; without it, only the merchant. */
+export const Route = createFileRoute("/pay/$id")({
+  component: Pay,
+  validateSearch: (search: Record<string, unknown>): { s?: string } =>
+    typeof search.s === "string" && /^[A-Za-z0-9_-]{1,80}$/.test(search.s) ? { s: search.s } : {},
+});
 
 interface View {
   request: PayRequest | null;
+  /** Merchant view only: the share link's secret, or null for a request made before links had one. */
+  secret?: string | null;
   address?: string;
   qr?: string;
   explorer?: string;
@@ -27,7 +34,11 @@ function Copy({ text, label }: { text: string; label: string }) {
 
 function Pay() {
   const { id } = Route.useParams();
-  const { data, error } = useLoad<View>("requestView", { id }, 4000);
+  const { s } = Route.useSearch();
+  // With the link's secret: the public view. Without it: the merchant's view, which the key gate keeps private.
+  const { data, error } = useLoad<View>(s ? "requestView" : "merchantRequestView", s ? { id, s } : { id }, 4000);
+  const shareLink =
+    data?.secret && typeof window !== "undefined" ? `${window.location.origin}/pay/${id}?s=${data.secret}` : null;
   const [walletNote, setWalletNote] = useState<string | null>(null);
 
   /** The customer's own wallet pays. One call to Arc's Memo contract carries the money and the reference. */
@@ -92,6 +103,20 @@ function Pay() {
               </div>
             )}
           </section>
+
+          {data.secret !== undefined && (
+            <Card title="Share with your customer">
+              {shareLink ? (
+                <div className="space-y-3">
+                  <p className="break-all font-mono text-sm">{shareLink}</p>
+                  <Copy text={shareLink} label="Copy pay link" />
+                  <p className="text-xs text-haze">Anyone with this link can see the amount and pay it. Without the full link the page shows nothing.</p>
+                </div>
+              ) : (
+                <p className="text-sm text-mist">This request was made before pay links had a secret, so it cannot be shared. Make a new request to get a link.</p>
+              )}
+            </Card>
+          )}
 
           {r.status === "open" && (
             <Card title="How to pay">

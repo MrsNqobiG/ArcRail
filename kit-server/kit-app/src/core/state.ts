@@ -12,6 +12,8 @@ export interface PayRequest {
   status: "open" | "paid" | "wrong-amount";
   txHash?: string;
   paidWei?: string;
+  /** The pay link's secret (?s=). Without it the public pay page shows nothing. Absent on older requests. */
+  secret?: string;
 }
 
 /** One USDC transfer into our wallet, as read from Arc's system address. */
@@ -83,9 +85,10 @@ export const emptyState = (): State => ({ requests: [], received: [], payouts: [
 
 export function newRequest(
   s: State,
-  p: { id: string; amount: string; note: string; now: number },
+  p: { id: string; amount: string; note: string; now: number; secret?: string },
 ): State {
   if (!/^[a-z0-9]{2,20}$/.test(p.id)) throw new Error("Request id must be 2 to 20 letters or digits.");
+  if (p.secret !== undefined && !/^[A-Za-z0-9_-]{22,64}$/.test(p.secret)) throw new Error("A pay link secret must be 22 to 64 link-safe characters.");
   if (s.requests.some((r) => r.id === p.id)) throw new Error("That request already exists.");
   const { wei } = kitAmount(p.amount);
   const request: PayRequest = {
@@ -95,8 +98,21 @@ export function newRequest(
     note: p.note.trim().slice(0, 120),
     createdAt: p.now,
     status: "open",
+    ...(p.secret ? { secret: p.secret } : {}),
   };
   return { ...s, requests: [request, ...s.requests] };
+}
+
+/**
+ * Whether the public pay page may show this request: only with the link's exact secret. A request made before
+ * secrets existed has none, so it is never shown publicly (the merchant still sees it in the keyed app).
+ * The comparison takes the same time however many characters match.
+ */
+export function requestVisible(r: PayRequest, given: string | undefined): boolean {
+  if (!r.secret || typeof given !== "string" || given.length !== r.secret.length) return false;
+  let diff = 0;
+  for (let i = 0; i < given.length; i++) diff |= given.charCodeAt(i) ^ r.secret.charCodeAt(i);
+  return diff === 0;
 }
 
 /** Records new transfers once each. A request is paid only by its own reference and exact amount. */
