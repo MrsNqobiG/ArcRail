@@ -8,6 +8,12 @@ import { defineConfig } from "vite";
  * Loopback only: this app can sign. The dev server is never exposed. The production build (nitro) also binds to
  * loopback; in the cloud the key gate in front of it is the only public door.
  */
+/**
+ * Circle packages the server must load as installed, not bundled: bundling turns their CommonJS parts into ES modules
+ * that fail with "exports is not defined", which stopped every chain check in the cloud copy (see build test).
+ */
+export const CIRCLE_UNBUNDLED = ["@circle-fin/app-kit*", "@circle-fin/developer-controlled-wallets*", "@circle-fin/adapter-solana-kit*"];
+
 export default defineConfig(({ command }) => ({
   server: {
     host: "127.0.0.1",
@@ -21,5 +27,5 @@ export default defineConfig(({ command }) => ({
     },
   },
   resolve: { tsconfigPaths: true },
-  plugins: [tailwindcss(), tanstackStart(), ...(command === "build" ? [nitro()] : []), viteReact()],
+  plugins: [tailwindcss(), tanstackStart(), ...(command === "build" ? [nitro({ traceDeps: CIRCLE_UNBUNDLED })] : []), viteReact()],
 }));

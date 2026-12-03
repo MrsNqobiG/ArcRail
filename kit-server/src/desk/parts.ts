@@ -1027,6 +1027,7 @@ export const PARTS: readonly Part[] = [
       "src/lib/arcrail/proof.fixture.json",
       "src/desk/stages.test.ts",
       "src/desk/parts.test.ts",
+      "src/desk/build.test.ts",
       "src/lib/arcrail/source.test.ts",
       "src/lib/arcrail/keystore.test.ts",
       "src/lib/poc/books.test.ts",
