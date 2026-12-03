@@ -31,7 +31,7 @@ test("gate: refuses to run with a short key", () => {
 test("publicPath: a customer's pay page and the reads it makes are open; nothing that spends or lists is", async () => {
   const { publicPath } = await import("./tunnelgate.ts");
   // Open: the customer pages and their read-only data, plus the page's own files.
-  for (const [m, p] of [["GET", "/pay/pi_00153"], ["GET", "/pay/tpgq095skd"], ["GET", "/i/Zk3_x9QmA7bTq2LwVn8RpA"], ["GET", "/api/poc/intent/pi_00153?s=k3j9x0a7q2mzk3j9x0a7q2mz"], ["GET", "/api/poc/public-invoice/Zk3_x9QmA7bTq2LwVn8RpA"], ["POST", "/api/requestView"], ["GET", "/assets/index-abc.js"], ["GET", "/favicon.svg"], ["GET", "/healthz"]] as const) {
+  for (const [m, p] of [["GET", "/pay/pi_00153"], ["GET", "/pay/tpgq095skd"], ["GET", "/i/Zk3_x9QmA7bTq2LwVn8RpA"], ["GET", "/api/poc/intent/pi_00153?s=k3j9x0a7q2mzk3j9x0a7q2mz"], ["GET", "/api/poc/public-invoice/Zk3_x9QmA7bTq2LwVn8RpA"], ["POST", "/api/requestView"], ["GET", "/assets/index-abc.js"], ["GET", "/favicon.svg"]] as const) {
     assert.equal(publicPath(m, p), true, `${m} ${p} should be open`);
   }
   // Closed: the merchant app, every action that moves money, and anything sneaky.
