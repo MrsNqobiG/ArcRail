@@ -338,7 +338,7 @@ export const PARTS: readonly Part[] = [
     layer: "api",
     name: "Desk front door",
     does: "The only way into the desk's server. It turns away requests from other websites, will not accept a destination (money can only go to our own wallets), checks every input, and sends each step back as it happens.",
-    files: ["src/lib/arcrail/http.server.ts", "src/lib/arcrail/source.server.ts", "src/lib/arcrail/origin.ts", "src/lib/arcrail/origin.test.ts", "src/lib/arcrail/tunnelgate.ts", "src/lib/arcrail/tunnelgate.test.ts", "scripts/test-link.ts", "scripts/cloud-start.mjs", "scripts/fly-secrets.mjs", "scripts/render-deploy.mjs"],
+    files: ["src/lib/arcrail/http.server.ts", "src/lib/arcrail/source.server.ts", "src/lib/arcrail/origin.ts", "src/lib/arcrail/origin.test.ts", "src/lib/arcrail/tunnelgate.ts", "src/lib/arcrail/tunnelgate.test.ts", "scripts/test-link.ts", "scripts/cloud-start.mjs", "scripts/fly-secrets.mjs", "scripts/render-deploy.mjs", "scripts/render-redeploy.mjs"],
     fns: [
       {
         name: "handleArcApi",
@@ -1027,6 +1027,7 @@ export const PARTS: readonly Part[] = [
       "src/lib/arcrail/proof.fixture.json",
       "src/desk/stages.test.ts",
       "src/desk/parts.test.ts",
+      "src/desk/build.test.ts",
       "src/lib/arcrail/source.test.ts",
       "src/lib/arcrail/keystore.test.ts",
       "src/lib/poc/books.test.ts",
