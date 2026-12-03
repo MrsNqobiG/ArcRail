@@ -20,3 +20,24 @@ export function gate(key: string, pathAndQuery: string, cookieHeader: string | u
   const c = (cookieHeader ?? "").split(";").map((p) => p.trim()).find((p) => p.startsWith(`${COOKIE}=`));
   return c && same(c.slice(COOKIE.length + 1), key) ? { kind: "pass" } : { kind: "deny" };
 }
+
+const ID = "[A-Za-z0-9_-]{1,64}";
+/**
+ * What a customer may open without the test key: their pay page (both apps), the shared invoice page, the read-only data
+ * those pages fetch, and the page's own files. Every action that moves money and the whole merchant app still need the key.
+ */
+const PUBLIC: readonly [string, RegExp][] = [
+  ["GET", new RegExp(`^/pay/${ID}$`)],
+  ["GET", new RegExp(`^/i/${ID}$`)],
+  ["GET", new RegExp(`^/api/poc/intent/${ID}$`)],
+  ["GET", new RegExp(`^/api/poc/public-invoice/${ID}$`)],
+  ["GET", /^\/api\/status$/],
+  ["POST", /^\/api\/requestView$/],
+  ["GET", /^\/assets\/[A-Za-z0-9._-]+$/],
+  ["GET", /^\/(favicon\.svg|og\.jpg|healthz)$/],
+];
+export function publicPath(method: string, pathAndQuery: string): boolean {
+  const path = new URL(pathAndQuery, "http://gate.invalid").pathname;
+  if (path !== pathAndQuery.split("?")[0]) return false; // refuse anything the URL parser had to normalise (../, //)
+  return PUBLIC.some(([m, re]) => m === method.toUpperCase() && re.test(path));
+}

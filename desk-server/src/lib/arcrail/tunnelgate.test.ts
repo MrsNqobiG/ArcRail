@@ -27,3 +27,17 @@ test("gate: the cookie lets every later request through; nothing else does", () 
 test("gate: refuses to run with a short key", () => {
   assert.throws(() => gate("short", "/", undefined));
 });
+
+test("publicPath: a customer's pay page and the reads it makes are open; nothing that spends or lists is", async () => {
+  const { publicPath } = await import("./tunnelgate.ts");
+  // Open: the customer pages and their read-only data, plus the page's own files.
+  for (const [m, p] of [["GET", "/pay/pi_00153"], ["GET", "/pay/tpgq095skd"], ["GET", "/i/sh_abc123"], ["GET", "/api/poc/intent/pi_00153"], ["GET", "/api/poc/public-invoice/sh_abc123"],
+    ["GET", "/api/status?fresh=1"], ["POST", "/api/requestView"], ["GET", "/assets/index-abc.js"], ["GET", "/favicon.svg"], ["GET", "/healthz"]] as const) {
+    assert.equal(publicPath(m, p), true, `${m} ${p} should be open`);
+  }
+  // Closed: the merchant app, every action that moves money, and anything sneaky.
+  for (const [m, p] of [["GET", "/app"], ["GET", "/"], ["POST", "/api/poc/action"], ["POST", "/api/poc"], ["POST", "/api/send"], ["GET", "/api/poc/books"],
+    ["POST", "/api/payOut"], ["GET", "/pay/../app"], ["GET", "/pay/a/b"], ["POST", "/pay/x"], ["GET", "/api/poc/intent/../books"], ["GET", "/i/"], ["POST", "/api/requestView/x"], ["GET", "/.env"], ["GET", "/assets/../.env"]] as const) {
+    assert.equal(publicPath(m, p), false, `${m} ${p} must need the key`);
+  }
+});

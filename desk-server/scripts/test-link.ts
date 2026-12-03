@@ -6,7 +6,7 @@
  */
 import { randomBytes } from "node:crypto";
 import { createServer, request } from "node:http";
-import { gate } from "../src/lib/arcrail/tunnelgate.ts";
+import { gate, publicPath } from "../src/lib/arcrail/tunnelgate.ts";
 
 // On a host, set ARC_LINK_KEY as a secret so a restart keeps the same link. Unset = a new key each run.
 const KEY = process.env.ARC_LINK_KEY || randomBytes(24).toString("base64url");
@@ -16,7 +16,8 @@ const TARGET = { host: "127.0.0.1", port: Number(process.env.ARC_APP_PORT || 300
 const PORT = Number(process.env.ARC_LINK_PORT || process.env.PORT || 8090);
 
 createServer((req, res) => {
-  const g = gate(KEY, req.url || "/", req.headers.cookie);
+  // A customer's pay page and its read-only data need no key (tunnelgate.ts publicPath); everything else does.
+  const g = publicPath(req.method || "GET", req.url || "/") ? ({ kind: "pass" } as const) : gate(KEY, req.url || "/", req.headers.cookie);
   if (g.kind === "deny" && req.url === "/healthz") { res.writeHead(200, { "content-type": "text/plain" }).end("ok"); return; } // the host's health check; reveals nothing
   if (g.kind === "deny") { res.writeHead(401, { "content-type": "text/plain; charset=utf-8" }).end("Not authorised. Open the full test link you were given."); return; }
   if (g.kind === "redirect") { res.writeHead(302, { location: g.location, "set-cookie": g.cookie, "cache-control": "no-store" }).end(); return; }
