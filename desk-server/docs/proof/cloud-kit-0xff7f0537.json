@@ -1,0 +1,15 @@
+{
+  "what": "First live pay-out from kit-app's cloud copy (Render), sent through its key-gated test link in a browser",
+  "app": "https://arcrail-kit-test.onrender.com (version d652f3d)",
+  "chainId": 5042002,
+  "transaction": "0xff7f053755de61b4798eac76ca82ccc2485c354ef3a9d0f4601247141ea4a1f0",
+  "from": "0xf41ded4bc7612277deae2784f7ea516786efc0b4",
+  "to": "0x1ceaf4bbc82d9d9b23e03498c8c164e24e3ae934",
+  "valueWei": "10000000000000000",
+  "block": 75372810,
+  "blockHashPrefix": "0x8bd80a2de1e7",
+  "confirmedBy": ["rpc.quicknode.testnet.arc.io", "rpc.blockdaemon.testnet.arc.io"],
+  "finalizedAtOrPast": 75372855,
+  "explorer": "https://explorer.testnet.arc.io/tx/0xff7f053755de61b4798eac76ca82ccc2485c354ef3a9d0f4601247141ea4a1f0",
+  "checkedOn": "2026-12-03"
+}

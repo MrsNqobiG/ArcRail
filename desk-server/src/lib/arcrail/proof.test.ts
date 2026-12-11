@@ -121,3 +121,20 @@ test("not final until the chain says so", async () => {
   assert.equal(v.proven, true);
   assert.equal(v.final, false);
 });
+
+test("a plain transfer cannot pass as a memo payment: the call and the receipt are both checked", async () => {
+  const v = await verifyEvidence(evidence(), {
+    from: "0x" + "22".repeat(20),
+    to: "0x" + "33".repeat(20),
+    valueWei: "10000000000000000",
+    chainId: 5042002,
+    call: {
+      to: "0x5294E9927c3306DcBaDb03fe70b92e01cCede505",
+      data: "0x12345678",
+      memo: { memoId: ("0x" + "00".repeat(32)) as Hex, inner: "0x" },
+    },
+  });
+  assert.equal(v.checks.find((c) => c.id === "intent")?.ok, false);
+  assert.equal(v.checks.find((c) => c.id === "paid")?.ok, false);
+  assert.equal(v.proven, false);
+});
