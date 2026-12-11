@@ -1165,6 +1165,14 @@ export const payoutGas = (b: Books) =>
   (b.settlements ?? []).reduce((t, s) => t + w(s.gas ?? "0"), 0n) + (b.refunds ?? []).reduce((t, r) => t + w(r.gas ?? "0"), 0n)
   + (b.batches ?? []).reduce((t, x) => t + w(x.gas ?? "0"), 0n);
 
+/**
+ * Payouts already on chain whose network fee the wallet sync has not recorded yet (it trails the tip by a few blocks).
+ * Until it has, ArcRail's net fees are overstated by that fee, so a close would show a false mismatch.
+ */
+export const payoutsAwaitingGas = (b: Books) =>
+  (b.settlements ?? []).filter((s) => s.status === "settled" && !s.batchId && s.gas === undefined).length
+  + (b.batches ?? []).filter((x) => x.status === "settled" && x.gas === undefined).length;
+
 /** ArcRail's net fees: fees kept less payout gas. The collection wallet holds the merchant's ledger 1000 plus this. */
 export const arcrailNetFees = (b: Books) => retainedFees(b) - payoutGas(b);
 

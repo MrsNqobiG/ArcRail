@@ -19,7 +19,7 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { engineOutcome, journalRecord } from "./payouts.ts";
 import { capMessage } from "./caps.ts";
-import { intentSecretOk,
+import { payoutsAwaitingGas, intentSecretOk,
   assess, balance, convertPo, convertQuote, createIntent, createPurchase, createSales, mustPurchase, mustSales,
   beginRefund, markDuplicatePayout, markRefundRefused, mustRefund, nextRefundRequestId, recordRefund, refundStep,
   arcrailNetFees, backfillSettlements, beginBatch, beginSettlement, dueBatches, nextBatchRequestId, recordBatch, refuseBatch, correctPastPayoutGas, beginTransfer, bookTransferGas, recordTransfer, refuseTransfer, expireIntent, writeOffSmallBalance, billNotPayable, expireIntentsOfVoided, routedBills, closePaidRequests, createIntentCovering, enableSettlement, markSettlementRefused, nextSettlementRequestId, recordSettlement, type Settlement, observe, outstanding, reconcile, recordBillPayment, refreshStatus, resolveException, runClose, voidSales, markBillPaidDemo, parseQty, manualJournal, type Books, type Line, usdcHeldForRand, floatBalance, instantPayout, payoutGasNow, type Ccy,
@@ -418,7 +418,12 @@ async function act(body: Body) {
       case "risk.update": b.risk = riskUpdate(b.risk, body.rules); return b.risk;
       case "journal.create": { const ls = (body.lines as Body[]).map((l) => ({ account: s(l.account), amount: usdc(s(l.debit || "0")) - usdc(s(l.credit || "0")), tracking: trackingIn(l.tracking) })); return { txn: manualJournal(b, s(body.narration), ls) }; }
       // The collection wallet also holds ArcRail's retained fees; the merchant's ledger is compared with the rest.
-      case "close.run": { await syncWallet(b).catch(() => undefined); await screenedReconcile(b); return runClose(b, (await onChainBalance(b.org.collectionWallet)) - arcrailNetFees(b) - routedBills(b) - usdcHeldForRand(b) - floatBalance(b)); }
+      case "close.run": {
+        await syncWallet(b).catch(() => undefined); await screenedReconcile(b);
+        // A payout sent seconds ago: wait for the sync to see it (and its network fee) rather than report a false mismatch.
+        for (let i = 0; i < 5 && payoutsAwaitingGas(b) > 0; i++) { await new Promise((r) => setTimeout(r, 3000)); await syncWallet(b).catch(() => undefined); await screenedReconcile(b); }
+        if (payoutsAwaitingGas(b) > 0) throw new Error("A payout sent moments ago is not visible on chain yet. Run the close again in a minute.");
+        return runClose(b, (await onChainBalance(b.org.collectionWallet)) - arcrailNetFees(b) - routedBills(b) - usdcHeldForRand(b) - floatBalance(b)); }
       case "payout.markDuplicate": return markDuplicatePayout(b, s(body.excId));
       case "payout.refund": return refundDuplicate(b, s(body.refundId), body.ack === true);
       // Payouts missed for receipts matched before settlement was on: queued once (fee posted once). Sending stays "Settle queued now".
