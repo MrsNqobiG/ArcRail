@@ -27,7 +27,8 @@ function Shell() {
         <header className="bg-[#0b2a5b] text-white">
           <div className="mx-auto flex max-w-7xl items-center gap-x-6 gap-y-2 px-4 py-3 sm:px-6 max-md:flex-wrap">
             <Link to="/app" className="font-display text-lg font-semibold tracking-tight">ArcRail</Link>
-            <nav aria-label="Merchant app" className="-mx-1 flex min-w-0 gap-1 overflow-x-auto text-sm [scrollbar-width:none] max-md:order-3 max-md:w-full">
+            {/* Ten items do not fit one row at laptop width: they wrap onto a second row rather than hide behind a scroll. */}
+            <nav aria-label="Merchant app" className="-mx-1 flex min-w-0 flex-1 flex-wrap gap-1 text-sm max-md:order-3 max-md:w-full max-md:flex-none">
               {NAV.map((n) => (
                 <Link key={n.to} to={n.to} activeOptions={{ exact: "exact" in n }} className="whitespace-nowrap rounded px-3 py-1.5 text-white/80 hover:bg-white/10 hover:text-white" activeProps={{ className: "bg-white/15 text-white" }}>{n.label}</Link>
               ))}
@@ -46,7 +47,7 @@ function Shell() {
 
 function OrgBadge() {
   const { books } = useBooks();
-  return <div className="ml-auto min-w-0 text-right text-xs text-white/70"><div className="font-medium text-white">{books?.org.name ?? "…"}</div><div>Arc testnet · USDC · ZAR reporting · rand simulated</div></div>;
+  return <div className="ml-auto min-w-0 shrink-0 text-right text-xs text-white/70 max-md:shrink"><div className="font-medium text-white">{books?.org.name ?? "…"}</div><div>Arc testnet · USDC · ZAR reporting · rand simulated</div></div>;
 }
 
 function Status() {

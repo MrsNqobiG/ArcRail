@@ -27,6 +27,7 @@ test("the owner's own node is used only when it is a proper https address", () =
 });
 
 test("what is not switched on says plainly what it waits for", () => {
-  assert.ok(WAITING.length >= 3);
+  assert.ok(!WAITING.some((w) => /oracle/i.test(w.title)), "oracle prices are switched on");
+  assert.ok(WAITING.length >= 2);
   for (const w of WAITING) assert.ok(w.title && w.what.length > 20 && w.needs.length > 10);
 });

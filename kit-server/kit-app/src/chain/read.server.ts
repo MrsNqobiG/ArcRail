@@ -69,6 +69,18 @@ export async function tokenUnits(token: `0x${string}`, address: `0x${string}`): 
 
 const ALLOWANCE = parseAbi(["function allowance(address owner, address spender) view returns (uint256)"]);
 /** How much a token lets a spender take from an owner, in the token's own units. null when unreadable. */
+const FEED_ABI = [{ type: "function", name: "latestRoundData", stateMutability: "view", inputs: [], outputs: [{ type: "uint80" }, { type: "int256" }, { type: "uint256" }, { type: "uint256" }, { type: "uint80" }] }] as const;
+
+/** A price feed's latest round (answer and when it was updated). Read only; null when it cannot be read. */
+export async function feedRound(feed: `0x${string}`): Promise<{ answer: bigint; updatedAt: bigint } | null> {
+  try {
+    const r = await client.readContract({ address: feed, abi: FEED_ABI, functionName: "latestRoundData" });
+    return { answer: r[1], updatedAt: r[3] };
+  } catch {
+    return null;
+  }
+}
+
 export async function allowanceOf(token: `0x${string}`, owner: `0x${string}`, spender: `0x${string}`): Promise<bigint | null> {
   try {
     return await client.readContract({ address: token, abi: ALLOWANCE, functionName: "allowance", args: [owner, spender] });

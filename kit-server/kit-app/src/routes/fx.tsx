@@ -16,6 +16,7 @@ interface View {
   feeBps: number;
   quoteSeconds: number;
   providers: { id: string; label: string; quotes: boolean; trades: boolean; needs: string | null }[];
+  oracle: { ok: true; source: string; eurcUsd: string; usdcUsd: string; eurcInUsdc: string | null; ageS: number } | { ok: false; why: string };
 }
 type Quote =
   | { ok: true; id: string; sell: string; buy: string; amount: string; wei?: string; estimatedOut: string; minOut: string; fees?: Fee[]; pricedBy: string; rate: string | null; feeBps: number; seconds: number; fee?: string; circleRate?: string }
@@ -241,6 +242,18 @@ function Fx() {
                 {asking ? "Asking for a price…" : provider === "stablefx" && !stablefx?.trades ? "Get a StableFX price" : "Get a quote"}
               </Button>
             </form>
+          </Card>
+        )}
+
+        {data && (
+          <Card title="Independent price check">
+            {data.oracle.ok ? (
+              <p className="text-sm text-mist">
+                Arc's price feed ({data.oracle.source}) says 1 EURC is about <span className="font-medium tabular-nums">{data.oracle.eurcInUsdc ?? "?"} USDC</span> (EURC {data.oracle.eurcUsd} and USDC {data.oracle.usdcUsd} in dollars, updated {Math.round(data.oracle.ageS / 60)} min ago). Compare it with the rate in any quote; a big gap means wait.
+              </p>
+            ) : (
+              <p className="text-sm text-mist">Arc's price feed cannot be used just now: {data.oracle.why}</p>
+            )}
           </Card>
         )}
 

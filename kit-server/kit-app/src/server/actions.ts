@@ -3,11 +3,12 @@ import { createHash, randomBytes } from "node:crypto";
 import { chainOutflowWei, idUsable, issueId } from "../core/wipe.ts";
 import { join } from "node:path";
 import QRCode from "qrcode";
-import { agentIdFrom, agentInfo, balanceOf, hourOutflows, chainTime, hasCode, ownFacts, jobIdFrom, jobInfo, incoming, nodes, wouldFail, isBlocked, latestBlock, networkHealth, tokenBalance, tokenUnits } from "../chain/read.server.ts";
+import { agentIdFrom, agentInfo, balanceOf, hourOutflows, chainTime, hasCode, ownFacts, jobIdFrom, jobInfo, incoming, nodes, wouldFail, isBlocked, feedRound, latestBlock, networkHealth, tokenBalance, tokenUnits } from "../chain/read.server.ts";
 import { batchCall } from "../core/batch.ts";
 import { ARC_CONTRACTS, agentNumber, WAITING } from "../core/arc.ts";
 import { FX_QUOTE_MS, fxPair, fxProviders, fxRate, stableFxProvider, takeQuote, type FxProvider, type FxQuote } from "../core/fx.ts";
 import { netReceived, reviewStableFx } from "../core/stablefx.ts";
+import { eurcInUsdc, ORACLE_FEEDS, readFeed } from "../core/oracle.ts";
 import { ownCall, STEPS, templateArgs, TEMPLATE_NAME, TEMPLATES } from "../core/templates.ts";
 import { completeJobCall, createJobCall, JOB_STATUS, nextJobStep, registerAgentCall, setBudgetCall, submitJobCall } from "../core/calls.ts";
 import { billPayable, bookRefund, invoicePayable, payBill, billHeld, refundable, reviewBatch, screenPayout, screenStop } from "../core/books.ts";
@@ -1820,10 +1821,23 @@ const appKitFx: FxProvider<Extract<Awaited<ReturnType<typeof swapQuote>>, { ok: 
   confirm: (q) => swapConfirm({ id: q.id, tokenIn: q.sell, tokenOut: q.buy, amount: q.amount }),
 };
 
+/** An independent euro price from RedStone's feeds on Arc, to check FX quotes against. Read only, cached a minute. */
+async function oraclePrice() {
+  return cached("oracle:eurc", 60_000, async () => {
+    const nowS = Math.floor(Date.now() / 1000);
+    const [u, e] = await Promise.all(ORACLE_FEEDS.map((f) => feedRound(f.address)));
+    const usdc = readFeed(u ?? null, nowS);
+    const eurc = readFeed(e ?? null, nowS);
+    if (!usdc.ok) return { ok: false as const, why: usdc.why };
+    if (!eurc.ok) return { ok: false as const, why: eurc.why };
+    return { ok: true as const, source: "RedStone on Arc testnet", eurcUsd: eurc.price, usdcUsd: usdc.price, eurcInUsdc: eurcInUsdc(eurc.price, usdc.price), ageS: Math.max(eurc.ageS, usdc.ageS) };
+  });
+}
+
 export async function fxView() {
   const wallet = kitWallet();
   const [usdcWei, eurcWei] = wallet.ok ? await Promise.all([balanceOf(wallet.address), eurcOf(wallet.address)]) : [null, null];
-  return { address: wallet.ok ? wallet.address : null, walletProblem: wallet.ok ? null : wallet.reason, usdcWei: str(usdcWei), eurcWei: str(eurcWei), feeBps: fxFeeNow(), quoteSeconds: FX_QUOTE_MS / 1000, providers: fxProviders(stableFxReady(), stableFxTradeReady()) };
+  return { oracle: await oraclePrice(), address: wallet.ok ? wallet.address : null, walletProblem: wallet.ok ? null : wallet.reason, usdcWei: str(usdcWei), eurcWei: str(eurcWei), feeBps: fxFeeNow(), quoteSeconds: FX_QUOTE_MS / 1000, providers: fxProviders(stableFxReady(), stableFxTradeReady()) };
 }
 
 export async function fxQuote(body: Record<string, unknown>) {

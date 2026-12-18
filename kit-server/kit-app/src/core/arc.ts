@@ -2,6 +2,7 @@
  * "More on Arc": the ready-made Arc contracts this app shows or uses, and the parts that wait for the owner's
  * go-ahead. Pure data and small checks. Addresses are from Arc's own contract address list (testnet).
  */
+import { ORACLE_FEEDS } from "./oracle.ts";
 import { MEMO_CONTRACT } from "../shared/desk.ts";
 import { BATCH_CONTRACT } from "./batch.ts";
 
@@ -22,6 +23,8 @@ export const ARC_CONTRACTS: readonly ArcContract[] = [
   { name: "AI agent identity register", address: AGENT_IDENTITY, use: "Where AI agents are registered on Arc. The app registers your agent here and can look any agent up.", how: "reads" },
   { name: "AI agent reputation", address: "0x8004B663056A597Dffe9eCcC1965A193B7388713", use: "Feedback left about agents. Listed for reference; the app does not write to it.", how: "shown" },
   { name: "AI agent validation", address: "0x8004Cb1BF31DAf7788923b405b754f57acEB4272", use: "Independent checks of an agent's work. Listed for reference; the app does not write to it.", how: "shown" },
+  { name: "Price feed: USDC in dollars (RedStone)", address: ORACLE_FEEDS[0].address, use: "An independent price for USDC. The app reads it to check the prices it shows.", how: "reads" },
+  { name: "Price feed: EURC in dollars (RedStone)", address: ORACLE_FEEDS[1].address, use: "An independent price for euros on Arc. The app reads it to check every FX price against it.", how: "reads" },
   { name: "AI agent jobs (escrow)", address: AGENT_JOBS, use: "Holds a job's pay until you accept the work. The app locks the pay here and releases it when you accept.", how: "pays" },
 ];
 
@@ -46,5 +49,4 @@ export function ownNode(value: string | undefined): string | null {
 export const WAITING: readonly { title: string; what: string; needs: string }[] = [
   { title: "Sell to AI agents", what: "Charge AI agents small USDC amounts each time they use your own service or data.", needs: "A public web address for this app, which comes only after sign-in exists. It runs on this computer only for now." },
   { title: "Private payments", what: "Payments where the amount and the parties are hidden from the public.", needs: "Arc has not shipped this yet. Nothing here pretends otherwise." },
-  { title: "Prices from oracles", what: "Live prices from Arc's price feeds for anything the app shows.", needs: "Nothing yet: every price the app shows today comes from Circle's own rates. Arc lists feed providers but no fixed feed addresses to read." },
 ];

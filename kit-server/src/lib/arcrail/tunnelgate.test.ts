@@ -76,3 +76,72 @@ test("clientAddress: the proxy's own entry (right-most) is used; a client cannot
   assert.equal(clientAddress(undefined, "10.0.0.5"), "10.0.0.5");
   assert.equal(clientAddress("2001:db8:aa:bb:1:2:3:4", "x"), "2001:db8:aa:bb::/64", "IPv6 grouped by /64");
 });
+
+test("secureHeaders: every gate response carries the browser protections", async () => {
+  const { secureHeaders } = await import("./tunnelgate.ts");
+  const h = secureHeaders({ "content-type": "text/html" }, { path: "/app", status: 200 });
+  assert.equal(h["content-type"], "text/html", "the response's own headers are kept");
+  assert.equal(h["strict-transport-security"], "max-age=63072000; includeSubDomains");
+  assert.equal(h["x-content-type-options"], "nosniff");
+  assert.equal(h["referrer-policy"], "no-referrer");
+  assert.equal(h["x-frame-options"], "DENY");
+  assert.equal(h["cross-origin-opener-policy"], "same-origin");
+  assert.equal(h["permissions-policy"], "camera=(), microphone=(), geolocation=(), payment=(), usb=()");
+  const csp = String(h["content-security-policy"]);
+  for (const d of ["default-src 'self'", "object-src 'none'", "base-uri 'self'", "form-action 'self'", "frame-ancestors 'none'", "img-src 'self' data:", "connect-src 'self'"]) {
+    assert.ok(csp.split("; ").includes(d), `CSP has ${d}: ${csp}`);
+  }
+  // TanStack Start streams the router's state as inline <script> tags on every page, so hydration needs inline scripts.
+  assert.ok(csp.includes("script-src 'self' 'unsafe-inline'"));
+  assert.ok(!csp.includes("unsafe-eval"));
+  // Both apps load their typefaces from Google Fonts.
+  assert.ok(csp.includes("style-src 'self' 'unsafe-inline' https://fonts.googleapis.com"));
+  assert.ok(csp.includes("font-src 'self' https://fonts.gstatic.com"));
+});
+
+test("secureHeaders: the gate's policy replaces one the app sent, whatever its case", async () => {
+  const { secureHeaders } = await import("./tunnelgate.ts");
+  const h = secureHeaders({ "Content-Security-Policy": "default-src *", "x-frame-options": "ALLOWALL", "X-Powered-By": "x" }, { path: "/app", status: 200 });
+  assert.equal(Object.keys(h).filter((k) => k.toLowerCase() === "content-security-policy").length, 1);
+  assert.ok(String(h["content-security-policy"]).startsWith("default-src 'self'"));
+  assert.equal(h["x-frame-options"], "DENY");
+  assert.equal(Object.keys(h).filter((k) => k.toLowerCase() === "x-frame-options").length, 1);
+});
+
+test("secureHeaders: no-store on 401, 302, 429 and every /api/ response; pages and assets keep their own caching", async () => {
+  const { secureHeaders } = await import("./tunnelgate.ts");
+  for (const [path, status] of [["/app", 401], ["/app", 302], ["/pay/x", 429], ["/api/poc/books", 200], ["/api/status?fresh=1", 200]] as const) {
+    assert.equal(secureHeaders({ "cache-control": "public, max-age=600" }, { path, status })["cache-control"], "no-store", `${status} ${path}`);
+  }
+  assert.equal(secureHeaders({ "Cache-Control": "public, max-age=31536000, immutable" }, { path: "/assets/a.js", status: 200 })["Cache-Control"], "public, max-age=31536000, immutable");
+  assert.equal(secureHeaders({}, { path: "/app", status: 200 })["cache-control"], undefined);
+  const api = secureHeaders({ "Cache-Control": "max-age=60" }, { path: "/api/x", status: 200 });
+  assert.equal(Object.keys(api).filter((k) => k.toLowerCase() === "cache-control").length, 1);
+});
+
+test("cspPolicy: extra sources from the environment are merged per directive", async () => {
+  const { cspPolicy } = await import("./tunnelgate.ts");
+  const p = cspPolicy("frame-src https://onramp-sandbox.arc.io; connect-src https://rpc.testnet.arc.network wss://rpc.testnet.arc.network ;img-src https://*.circle.com");
+  const d = Object.fromEntries(p.split("; ").map((x) => [x.split(" ")[0], x]));
+  assert.equal(d["frame-src"], "frame-src 'self' https://onramp-sandbox.arc.io", "a new directive keeps 'self', as default-src gave it");
+  assert.equal(d["connect-src"], "connect-src 'self' https://rpc.testnet.arc.network wss://rpc.testnet.arc.network");
+  assert.equal(d["img-src"], "img-src 'self' data: https://*.circle.com");
+  assert.equal(cspPolicy(""), cspPolicy(undefined));
+  assert.equal(cspPolicy("connect-src https://a.example https://a.example"), cspPolicy("connect-src https://a.example"), "no duplicates");
+});
+
+test("cspPolicy: the environment cannot loosen the policy's locks or smuggle in keywords", async () => {
+  const { cspPolicy } = await import("./tunnelgate.ts");
+  for (const bad of ["frame-ancestors https://evil.example", "object-src https://x.example", "base-uri https://x.example", "form-action https://x.example", "script-src 'unsafe-eval'", "script-src *", "connect-src https:", "connect-src http://x.example", "connect-src https://x.example,y", "Connect-Src https://x.example", "connect-src", "sandbox allow-scripts"]) {
+    assert.throws(() => cspPolicy(bad), Error, bad);
+  }
+});
+
+test("permissionsPolicy: one feature can be opened for named origins from the environment; the rest stay denied", async () => {
+  const { permissionsPolicy } = await import("./tunnelgate.ts");
+  assert.equal(permissionsPolicy(undefined), "camera=(), microphone=(), geolocation=(), payment=(), usb=()");
+  assert.equal(permissionsPolicy('payment=(self "https://onramp-sandbox.arc.io")'), 'camera=(), microphone=(), geolocation=(), payment=(self "https://onramp-sandbox.arc.io"), usb=()');
+  for (const bad of ["payment=*", "payment=(*)", "fullscreen=(self)", 'payment=("http://x.example")', "payment=(self) usb=(self)"]) {
+    assert.throws(() => permissionsPolicy(bad), Error, bad);
+  }
+});

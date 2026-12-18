@@ -91,3 +91,97 @@ export class RateWindow {
     return true;
   }
 }
+
+/**
+ * The browser protections the gate puts on every response, its own (401, 429, 302, 502, /healthz) and the app's.
+ * The gate owns the policy: a Content-Security-Policy, X-Frame-Options or Permissions-Policy the app sends is replaced,
+ * not merged, so one reviewed policy covers both apps and an app cannot loosen it by accident.
+ *
+ * script-src keeps 'unsafe-inline' on purpose: TanStack Start streams the router's state into every page as inline
+ * <script> tags ($_TSR / $R), and hydration fails without them. They change per request, so hashes cannot replace it;
+ * a per-request nonce would need each app to read it from the gate, which kit-app does not do yet.
+ * Both apps load their typefaces from Google Fonts, hence the two font origins.
+ */
+const BASE_CSP: readonly [string, readonly string[]][] = [
+  ["default-src", ["'self'"]],
+  ["object-src", ["'none'"]],
+  ["base-uri", ["'self'"]],
+  ["form-action", ["'self'"]],
+  ["frame-ancestors", ["'none'"]],
+  ["img-src", ["'self'", "data:"]],
+  ["style-src", ["'self'", "'unsafe-inline'", "https://fonts.googleapis.com"]],
+  ["font-src", ["'self'", "https://fonts.gstatic.com"]],
+  ["script-src", ["'self'", "'unsafe-inline'"]],
+  ["connect-src", ["'self'"]],
+];
+/** Directives the environment may never widen: they are the locks against framing, plugins and base/form hijacking. */
+const LOCKED = new Set(["frame-ancestors", "object-src", "base-uri", "form-action", "default-src"]);
+const DIRECTIVE = /^[a-z]+(-[a-z]+)*-src$/;
+/** An exact https/wss origin (optionally *.subdomain, port and path). No keywords, no bare schemes, no wildcards alone. */
+const SOURCE = /^(https|wss):\/\/(\*\.)?[a-z0-9-]+(\.[a-z0-9-]+)+(:\d{1,5})?(\/[A-Za-z0-9._~/-]*)?$/;
+
+/**
+ * The gate's CSP, plus extra sources per directive from `ARC_CSP_EXTRA`, e.g.
+ * "frame-src https://onramp-sandbox.arc.io; connect-src https://rpc.testnet.arc.network".
+ * Throws on anything it does not understand, so a mistyped setting stops the gate at start-up instead of shipping.
+ */
+export function cspPolicy(extra: string | undefined): string {
+  const policy = new Map(BASE_CSP.map(([d, s]) => [d, [...s]]));
+  for (const part of (extra ?? "").split(";").map((p) => p.trim()).filter(Boolean)) {
+    const [name, ...sources] = part.split(/\s+/);
+    if (!name || !DIRECTIVE.test(name) || LOCKED.has(name)) throw new Error(`ARC_CSP_EXTRA: "${name}" cannot be extended.`);
+    if (sources.length === 0) throw new Error(`ARC_CSP_EXTRA: "${name}" names no sources.`);
+    const bad = sources.find((s) => !SOURCE.test(s));
+    if (bad) throw new Error(`ARC_CSP_EXTRA: "${bad}" is not an https:// or wss:// origin.`);
+    // A directive the base leaves out falls back to default-src 'self'; keep 'self' when it is added.
+    const list = policy.get(name) ?? ["'self'"];
+    for (const s of sources) if (!list.includes(s)) list.push(s);
+    policy.set(name, list);
+  }
+  return [...policy].map(([d, s]) => `${d} ${s.join(" ")}`).join("; ");
+}
+
+const PERMISSIONS = ["camera", "microphone", "geolocation", "payment", "usb"] as const;
+const ALLOWLIST = /^\((self|"https:\/\/[a-z0-9.-]+(:\d{1,5})?")( "https:\/\/[a-z0-9.-]+(:\d{1,5})?")*\)$/;
+/**
+ * Camera, microphone, location, payment and USB are off for every page and frame. `ARC_PERMISSIONS_EXTRA` may open one
+ * of those five to self and named https origins, e.g. payment=(self "https://onramp-sandbox.arc.io"), if an embedded
+ * widget needs it. Comma-separated; anything else throws.
+ */
+export function permissionsPolicy(extra: string | undefined): string {
+  const allow = new Map<string, string>(PERMISSIONS.map((p) => [p, "()"]));
+  for (const part of (extra ?? "").split(",").map((p) => p.trim()).filter(Boolean)) {
+    const eq = part.indexOf("=");
+    const name = part.slice(0, eq);
+    const list = part.slice(eq + 1);
+    if (eq < 1 || !allow.has(name) || !ALLOWLIST.test(list)) throw new Error(`ARC_PERMISSIONS_EXTRA: "${part}" is not allowed.`);
+    allow.set(name, list);
+  }
+  return [...allow].map(([p, l]) => `${p}=${l}`).join(", ");
+}
+
+export type HeaderBag = Record<string, string | string[] | number | undefined>;
+const OWNED = ["strict-transport-security", "x-content-type-options", "referrer-policy", "x-frame-options", "permissions-policy", "cross-origin-opener-policy", "content-security-policy"];
+
+/**
+ * A copy of `headers` with the gate's protections set (replacing any the app sent, in any letter case), and
+ * Cache-Control: no-store on 401, 302, 429 and every /api/ response. Other responses keep their own caching.
+ */
+export function secureHeaders(headers: HeaderBag, at: { path: string; status: number; csp?: string; permissions?: string }): HeaderBag {
+  const noStore = at.status === 401 || at.status === 302 || at.status === 429 || at.path.startsWith("/api/");
+  const out: HeaderBag = {};
+  for (const [k, v] of Object.entries(headers)) {
+    const lk = k.toLowerCase();
+    if (OWNED.includes(lk) || (noStore && lk === "cache-control")) continue;
+    out[k] = v;
+  }
+  out["strict-transport-security"] = "max-age=63072000; includeSubDomains";
+  out["x-content-type-options"] = "nosniff";
+  out["referrer-policy"] = "no-referrer";
+  out["x-frame-options"] = "DENY";
+  out["permissions-policy"] = at.permissions ?? permissionsPolicy(undefined);
+  out["cross-origin-opener-policy"] = "same-origin";
+  out["content-security-policy"] = at.csp ?? cspPolicy(undefined);
+  if (noStore) out["cache-control"] = "no-store";
+  return out;
+}
