@@ -67,6 +67,16 @@ export async function tokenUnits(token: `0x${string}`, address: `0x${string}`): 
   }
 }
 
+const ALLOWANCE = parseAbi(["function allowance(address owner, address spender) view returns (uint256)"]);
+/** How much a token lets a spender take from an owner, in the token's own units. null when unreadable. */
+export async function allowanceOf(token: `0x${string}`, owner: `0x${string}`, spender: `0x${string}`): Promise<bigint | null> {
+  try {
+    return await client.readContract({ address: token, abi: ALLOWANCE, functionName: "allowance", args: [owner, spender] });
+  } catch {
+    return null;
+  }
+}
+
 /** true or false from USDC itself; null when the check could not be made. */
 export async function isBlocked(address: `0x${string}`): Promise<boolean | null> {
   try {

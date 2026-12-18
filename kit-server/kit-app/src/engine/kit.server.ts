@@ -6,6 +6,7 @@
  * (takeCap), then calls the kit. The key comes from the repo's .env at run time and never leaves this file.
  * Arc testnet only.
  */
+import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { basename, join, resolve } from "node:path";
 import type { Hex } from "viem";
@@ -14,6 +15,8 @@ import { batchCall } from "../core/batch.ts";
 import { allowedCall, approveBudgetCall, fundJobCall, type Call } from "../core/calls.ts";
 import { allowedOwnCall, TEMPLATES, type Owned, type Template } from "../core/templates.ts";
 import { fxFeeBps, parseStableFxQuote, type StableFxPrice } from "../core/fx.ts";
+import { checkFundingSign, checkTradeSign, PERMIT2, permit2ApproveCall, STABLEFX_TOKENS, tradeState, tradeToFund, units6, type FxToken } from "../core/stablefx.ts";
+import { allowanceOf } from "../chain/read.server.ts";
 import { capCheck, IN_FLIGHT_MS } from "../core/wipe.ts";
 import { bridgeFees, classifyBridge, type BridgeEstimate, type BridgeOutcome, type ChainInfo, type FeeLine } from "../core/bridge.ts";
 import { classifyLoan, type LoanOutcome, type LoanQuote } from "../core/borrow.ts";
@@ -908,9 +911,10 @@ export async function resumeHeld(key: string): Promise<BridgeOutcome | LoanOutco
   }
 }
 
-// ---- Circle StableFX (sandbox), prices only ------------------------------------------------------------------------
+// ---- Circle StableFX (sandbox): prices and trades -------------------------------------------------------------------
 // The key is read here and nowhere else, from the setting CIRCLE_STABLEFX_API_KEY or the git-ignored .env.stablefx.
-// Only a test (sandbox) key is accepted, and only price-only quotes are asked for: nothing is traded or signed.
+// Only a test (sandbox) key is accepted and only the sandbox is called (guard.test.ts). Circle's API proposes what to
+// sign; core/stablefx.ts checks every field first, and nothing unexpected is ever signed.
 const STABLEFX_API = "https://api-sandbox.circle.com/v1/exchange/stablefx";
 function stableFxKey(): string | null {
   let v = process.env.CIRCLE_STABLEFX_API_KEY?.trim() ?? "";
@@ -925,25 +929,189 @@ function stableFxKey(): string | null {
   return v.startsWith("TEST_API_KEY:") ? v : null;
 }
 export const stableFxReady = () => !VIEW_ONLY && stableFxKey() !== null;
+/** Trading also needs the wallet held at Circle, which signs the two permits. */
+export const stableFxTradeReady = () => stableFxReady() && signer().mode === "circle";
 
-/** A price-only StableFX quote from Circle's sandbox. Commits nothing. Circle's own words are passed on when it refuses. */
-export async function stableFxQuote(ask: { sell: "USDC" | "EURC"; buy: "USDC" | "EURC"; amount: string }): Promise<({ ok: true } & StableFxPrice) | { ok: false; message: string }> {
+type SfxAnswer = { ok: true; status: number; data: unknown } | { ok: false; status: number; message: string };
+/** The one door to StableFX. Circle's own refusal text is passed on, cut short; the key never is. */
+async function sfx(method: "GET" | "POST", path: string, body?: unknown, tail = ""): Promise<SfxAnswer> {
   const key = stableFxKey();
-  if (!key) return { ok: false, message: "Needs a Circle StableFX key (Circle Hub sandbox)" };
+  if (!key) return { ok: false, status: 0, message: "Needs a Circle StableFX key (Circle Hub sandbox)" };
   try {
-    const res = await fetch(STABLEFX_API + "/quotes", {
-      method: "POST",
+    const res = await fetch(STABLEFX_API + path + tail, {
+      method,
       headers: { authorization: "Bearer " + key, "content-type": "application/json", accept: "application/json" },
-      body: JSON.stringify({ from: { currency: ask.sell, amount: ask.amount }, to: { currency: ask.buy }, tenor: "instant", type: "reference" }),
-      signal: AbortSignal.timeout(15_000),
+      ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+      signal: AbortSignal.timeout(20_000),
     });
-    const json = (await res.json().catch(() => null)) as { data?: unknown; message?: unknown } | null;
-    if (!res.ok) return { ok: false, message: "Circle StableFX did not give a price: " + (typeof json?.message === "string" ? json.message.slice(0, 160) : "code " + res.status) };
-    const price = parseStableFxQuote(json?.data ?? json, ask);
-    return price ? { ok: true, ...price } : { ok: false, message: "Circle StableFX answered in a way the app could not read, so no price is shown." };
+    const text = await res.text();
+    let json: { data?: unknown; message?: unknown } | null;
+    try {
+      json = text ? (JSON.parse(text) as { data?: unknown; message?: unknown }) : null;
+    } catch {
+      json = null;
+    }
+    if (!res.ok) return { ok: false, status: res.status, message: (typeof json?.message === "string" ? json.message : "code " + res.status).replaceAll(key, "").slice(0, 200) };
+    return { ok: true, status: res.status, data: json?.data ?? json };
   } catch {
-    return { ok: false, message: "Circle StableFX could not be reached just now. Try again." };
+    return { ok: false, status: 0, message: "Circle StableFX could not be reached just now." };
   }
+}
+
+/** A price-only StableFX quote from Circle's sandbox. Commits nothing. */
+export async function stableFxQuote(ask: { sell: "USDC" | "EURC"; buy: "USDC" | "EURC"; amount: string }): Promise<({ ok: true } & StableFxPrice) | { ok: false; message: string }> {
+  const r = await sfx("POST", "/quotes", { from: { currency: ask.sell, amount: ask.amount }, to: { currency: ask.buy }, tenor: "instant", type: "reference" });
+  if (!r.ok) return { ok: false, message: "Circle StableFX did not give a price: " + r.message };
+  const price = parseStableFxQuote(r.data, ask);
+  return price ? { ok: true, ...price } : { ok: false, message: "Circle StableFX answered in a way the app could not read, so no price is shown." };
+}
+
+export interface TradableQuote extends StableFxPrice {
+  typedData: unknown;
+  /** What is bought and the fee, in 6-decimal units: exactly what the trade message says, and what the owner is shown. */
+  bought6: bigint;
+  fee6: bigint;
+}
+/**
+ * A firm StableFX quote this wallet can accept: Circle holds the price for about 30 seconds. Its trade message is
+ * checked here already, so a quote that could not safely be signed is never even shown.
+ */
+export async function stableFxTradableQuote(ask: { sell: FxToken; buy: FxToken; amount: string; sold6: bigint }): Promise<({ ok: true } & TradableQuote) | { ok: false; message: string }> {
+  const s = signer();
+  if (s.mode !== "circle") return { ok: false, message: "StableFX trades need the wallet held at Circle." };
+  const r = await sfx("POST", "/quotes", { from: { currency: ask.sell, amount: ask.amount }, to: { currency: ask.buy }, tenor: "instant", type: "tradable", recipientAddress: s.address });
+  if (!r.ok) return { ok: false, message: "Circle StableFX did not give a price: " + r.message };
+  const price = parseStableFxQuote(r.data, ask);
+  const typedData = (r.data as { typedData?: unknown } | null)?.typedData;
+  const bought6 = price ? units6(price.bought) : null;
+  const fee6 = price ? units6(price.fee) : null;
+  if (!price || bought6 === null || fee6 === null) return { ok: false, message: "Circle StableFX answered in a way the app could not read, so no price is shown." };
+  const problem = checkTradeSign(typedData, { recipient: s.address, sell: ask.sell, buy: ask.buy, sold6: ask.sold6, bought6, fee6, quoteId: price.quoteId, nowS: Math.floor(Date.now() / 1000) });
+  if (problem) return { ok: false, message: problem + " Nothing was signed." };
+  return { ok: true, ...price, typedData, bought6, fee6 };
+}
+
+/** Signs a StableFX permit with the wallet held at Circle. Callers check the message first (guard.test.ts). */
+async function sfxSign(td: unknown): Promise<string> {
+  const s = signer();
+  if (s.mode !== "circle") throw new Error("StableFX trades need the wallet held at Circle.");
+  const { initiateDeveloperControlledWalletsClient } = await import("@circle-fin/developer-controlled-wallets");
+  const client = initiateDeveloperControlledWalletsClient({ apiKey: s.apiKey, entitySecret: s.entitySecret });
+  const r = await client.signTypedData({ walletAddress: s.address, blockchain: "ARC-TESTNET", data: JSON.stringify(td), memo: "ArcRail StableFX trade" } as never);
+  const sig = (r.data as { signature?: unknown } | undefined)?.signature;
+  if (typeof sig !== "string" || !/^0x[0-9a-fA-F]{130}$/.test(sig)) throw new Error("Circle did not sign the StableFX permit.");
+  return sig;
+}
+
+export type StableFxOutcome =
+  | { status: "done"; txHash: string; explorerUrl?: string; amountOut?: string; tradeId?: string }
+  | { status: "failed"; reason: string; txHash?: string; explorerUrl?: string; tradeId?: string }
+  | { status: "checking"; reason: string; txHash?: string; explorerUrl?: string; tradeId?: string };
+
+/**
+ * Accepts a tradable quote, then pays in (stableFxPayIn). Never retried. The trade message is checked, then signed:
+ * that commits to the quote and moves nothing. The caller has reserved the amount against the limits.
+ * `key` is the action id: it becomes Circle's idempotency key, so a repeat can never make a second trade.
+ */
+export async function stableFxTrade(q: { sell: FxToken; buy: FxToken; sold6: bigint; bought6: bigint; fee6: bigint; quoteId: string; typedData: unknown; bought: string }, key: string, onStep: (step: "trade" | "allow" | "fund" | "settle") => void): Promise<StableFxOutcome> {
+  const s = signer();
+  if (s.mode !== "circle") return { status: "failed", reason: "StableFX trades need the wallet held at Circle." };
+  const tradeProblem = checkTradeSign(q.typedData, { recipient: s.address, sell: q.sell, buy: q.buy, sold6: q.sold6, bought6: q.bought6, fee6: q.fee6, quoteId: q.quoteId, nowS: Math.floor(Date.now() / 1000) });
+  if (tradeProblem) return { status: "failed", reason: tradeProblem + " Nothing was signed." };
+  onStep("trade");
+  let tradeId: string;
+  try {
+    const signature = await sfxSign(q.typedData);
+    const made = await sfx("POST", "/trades", { idempotencyKey: idempotencyUuid(key), quoteId: q.quoteId, address: s.address, message: (q.typedData as { message: unknown }).message, signature });
+    if (!made.ok) return { status: "failed", reason: "Circle StableFX did not accept the trade: " + made.message + ". No money moved." };
+    // Circle's answer may leave the id out; the trade is then found in this wallet's trades by its quote number.
+    const id = (made.data as { id?: unknown } | null)?.id ?? (await tradeIdForQuote(q.quoteId));
+    if (typeof id !== "string" || !/^[0-9a-f-]{36}$/i.test(id)) return { status: "checking", reason: "Circle took the trade but its answer could not be read. No money has moved; check StableFX trades before trying again." };
+    tradeId = id;
+  } catch (e) {
+    return { status: "failed", reason: short(e) + ". No money moved." };
+  }
+  return stableFxPayIn({ tradeId, sell: q.sell, sold6: q.sold6, bought: q.bought }, key, onStep);
+}
+
+/** This wallet's StableFX trade made from a quote, looked up in Circle's list of its trades. */
+async function tradeIdForQuote(quoteId: string): Promise<string | null> {
+  const r = await sfx("GET", "/trades", undefined, "?type=taker");
+  const list = r.ok && Array.isArray(r.data) ? (r.data as { id?: unknown; quoteId?: unknown }[]) : [];
+  const hit = list.filter((t) => t.quoteId === quoteId);
+  return hit.length === 1 && typeof hit[0]!.id === "string" ? hit[0]!.id : null;
+}
+
+/**
+ * Pays this wallet's side into a StableFX trade and waits for settlement. Also finishes a trade left unpaid. Order:
+ * read Circle's record of the trade (it gets its contract number a few seconds after it is made) and check it is
+ * ours and still unpaid -> let Permit2 take exactly the amount sold (only if it may not already) -> check and sign the
+ * funding permit -> Circle pulls the money into the trade contract -> both sides settle together.
+ */
+export async function stableFxPayIn(t: { tradeId: string; sell: FxToken; sold6: bigint; bought: string }, key: string, onStep: (step: "trade" | "allow" | "fund" | "settle") => void): Promise<StableFxOutcome> {
+  const s = signer();
+  const tradeId = t.tradeId;
+  if (s.mode !== "circle") return { status: "failed", reason: "StableFX trades need the wallet held at Circle.", tradeId };
+  const unpaid = (why: string): StableFxOutcome => ({ status: "checking", reason: `Trade ${tradeId} is agreed but not paid into: ${why} No money has moved. Finish it from the FX screen.`, tradeId });
+  let contractTradeId: string | null = null;
+  let last = "Circle's trade record could not be read.";
+  for (let i = 0; i < 12 && !contractTradeId; i++) {
+    if (i > 0) await new Promise((r) => setTimeout(r, 2500));
+    const r = await sfx("GET", "/trades/", undefined, encodeURIComponent(tradeId) + "?type=taker");
+    if (!r.ok) continue;
+    const ok = tradeToFund(r.data, { sell: t.sell, sold6: t.sold6 });
+    if (ok.ok) contractTradeId = ok.contractTradeId;
+    else {
+      last = ok.message;
+      if (!/no number/.test(ok.message)) break;
+    }
+  }
+  if (!contractTradeId) return unpaid(last);
+  // Permit2 may take exactly what this trade sells, and only if it may not already.
+  onStep("allow");
+  let approveTx: { txHash?: string; explorerUrl?: string } = {};
+  const allowed = await allowanceOf(STABLEFX_TOKENS[t.sell], s.address as `0x${string}`, PERMIT2);
+  if (allowed === null) return unpaid("the wallet's Permit2 allowance could not be read.");
+  if (allowed < t.sold6) {
+    // Circle wants a UUID idempotency key; one made from the action id, so a repeat can never approve twice.
+    const ok = await circleCall("main", permit2ApproveCall(t.sell, t.sold6), idempotencyUuid(key + ":permit2"), "Letting Permit2 take the amount failed. No money moved.");
+    if (ok.status !== "sent") return unpaid(`the approval did not go through (${"reason" in ok && ok.reason ? ok.reason : ok.status}).`);
+    approveTx = { txHash: ok.txHash, explorerUrl: ok.explorerUrl };
+  }
+  // Paying in: a second permit, for exactly the amount sold, to this trade only.
+  onStep("fund");
+  const pre = await sfx("POST", "/signatures/funding/presign", { contractTradeIds: [contractTradeId], type: "taker" });
+  if (!pre.ok) return { ...unpaid(`Circle did not prepare the payment (${pre.message}).`), ...approveTx };
+  const fundTd = (pre.data as { typedData?: unknown } | null)?.typedData ?? pre.data;
+  const fundProblem = checkFundingSign(fundTd, { sell: t.sell, sold6: t.sold6, contractTradeId, nowS: Math.floor(Date.now() / 1000) });
+  if (fundProblem) return { status: "failed", reason: `Trade ${tradeId} was not paid into: ${fundProblem} Nothing was signed, no money moved.`, tradeId, ...approveTx };
+  try {
+    const signature = await sfxSign(fundTd);
+    const paid = await sfx("POST", "/fund", { type: "taker", signature, permit2: (fundTd as { message: unknown }).message });
+    if (!paid.ok) return { status: paid.status >= 500 || paid.status === 0 ? "checking" : "failed", reason: `Circle did not take the payment for trade ${tradeId}: ${paid.message}.`, tradeId, ...approveTx };
+  } catch (e) {
+    return { status: "checking", reason: `Paying in to trade ${tradeId} may not have finished (${short(e)}). Check it before trying again.`, tradeId, ...approveTx };
+  }
+  // Settlement: both sides pay in, then the contract swaps them together.
+  onStep("settle");
+  for (let i = 0; i < 40; i++) {
+    await new Promise((r) => setTimeout(r, 3000));
+    const r = await sfx("GET", "/trades/", undefined, encodeURIComponent(tradeId) + "?type=taker");
+    if (!r.ok) continue;
+    const d = r.data as { status?: unknown; settlementTransactionHash?: unknown; txHash?: unknown } | null;
+    const state = tradeState(String(d?.status ?? ""));
+    const hash = [d?.settlementTransactionHash, d?.txHash].find((h): h is string => typeof h === "string" && /^0x[0-9a-fA-F]{64}$/.test(h));
+    const tx = hash ? { txHash: hash, explorerUrl: ARC_EXPLORER.replace(/\/$/, "") + "/tx/" + hash } : approveTx;
+    if (state === "done") return { status: "done", txHash: tx.txHash ?? "stablefx:" + tradeId, ...(tx.explorerUrl ? { explorerUrl: tx.explorerUrl } : {}), amountOut: t.bought, tradeId };
+    if (state === "failed") return { status: "failed", reason: `StableFX trade ${tradeId} ended "${String(d?.status)}". If money was paid in, the trade contract returns it.`, tradeId, ...tx };
+  }
+  return { status: "checking", reason: `StableFX trade ${tradeId} is paid in and waiting for the other side to settle. Check again shortly.`, tradeId, ...approveTx };
+}
+
+/** Circle wants a UUID v4 idempotency key. It is made from the action id, so the same action always sends the same key. */
+function idempotencyUuid(key: string): string {
+  const h = createHash("sha256").update("arcrail-stablefx:" + key).digest("hex");
+  return `${h.slice(0, 8)}-${h.slice(8, 12)}-4${h.slice(13, 16)}-${((parseInt(h[16]!, 16) & 3) | 8).toString(16)}${h.slice(17, 20)}-${h.slice(20, 32)}`;
 }
 
 /** The ArcRail FX fee in hundredths of a percent: the kit's custom swap fee, 0 unless the owner has set one. */

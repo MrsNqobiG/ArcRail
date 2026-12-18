@@ -60,7 +60,11 @@ test("each quote says who priced it; StableFX gives prices only when a sandbox k
   const on = fxProviders(true);
   assert.deepEqual(on.map((p) => [p.id, p.quotes, p.trades]), [["appkit-swap", true, true], ["stablefx", true, false]]);
   assert.equal(on[1]!.label, "Priced by Circle StableFX (sandbox)");
-  assert.match(on[1]!.needs!, /2 USDC.*1 USDC/);
+  assert.match(on[1]!.needs!, /wallet held at Circle/);
+  const trading = fxProviders(true, true);
+  assert.deepEqual(trading.map((p) => [p.id, p.quotes, p.trades]), [["appkit-swap", true, true], ["stablefx", true, true]]);
+  assert.equal(trading[1]!.label, "Priced by Circle StableFX (sandbox)");
+  assert.equal(trading[1]!.needs, null);
 });
 
 test("a StableFX quote is read exactly from Circle's answer; anything odd is refused rather than guessed", () => {
@@ -73,7 +77,7 @@ test("a StableFX quote is read exactly from Circle's answer; anything odd is ref
   assert.equal(parseStableFxQuote(null, { sell: "USDC", buy: "EURC" }), null);
 });
 
-test("StableFX: below its 2.00 minimum is refused before asking Circle; a price can be shown, but confirming never trades", async () => {
+test("StableFX price-only (no Circle-held wallet): below its 2.00 minimum is refused before asking Circle; confirming a price never trades", async () => {
   assert.equal(STABLEFX_MIN, "2.00");
   let asked = 0;
   const fetchQuote = async () => { asked++; return { ok: true as const, quoteId: "q-1", rate: "1.1", sold: "2.000000", bought: "1.8", fee: "0", expiresAt: null }; };
@@ -87,7 +91,7 @@ test("StableFX: below its 2.00 minimum is refused before asking Circle; a price 
   assert.equal(asked, 1);
   const c = await p.confirm({ id: "x", provider: "stablefx", sell: "USDC", buy: "EURC", amount: "2.000000", estimatedOut: "1.8", minOut: "1.8", quotedAt: 0, used: false });
   assert.equal(c.ok, false);
-  assert.match(c.ok ? "" : c.message, /1 USDC per payment.*not switched on/);
+  assert.match(c.ok ? "" : c.message, /wallet held at Circle.*comparison only/);
   const none = stableFxProvider(null);
   const nq = await none.quote({ sell: "USDC", buy: "EURC", amount: "5" });
   assert.deepEqual(nq, { ok: false, message: "Needs a Circle StableFX key (Circle Hub sandbox)" });

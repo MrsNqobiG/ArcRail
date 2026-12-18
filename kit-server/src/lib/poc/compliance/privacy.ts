@@ -13,15 +13,39 @@ const SA_ID = /(?<!\d)\d{2}(0[1-9]|1[0-2])(0[1-9]|[12]\d|3[01])\d{7}(?!\d)/;
 const EMAIL = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 const WALLET = /^0x[0-9a-fA-F]{40}$/;
 
-/** Build a contact from posted fields under the minimum-data rule: name, kind, email, wallet. No ID numbers. */
-export function minimalContact(b: Books, input: { name?: unknown; kind?: unknown; email?: unknown; wallet?: unknown }): Contact {
-  const str = (x: unknown, max: number) => String(x ?? "").trim().slice(0, max);
-  const name = str(input.name, 120), email = str(input.email, 200), wallet = str(input.wallet, 42);
+const str = (x: unknown, max: number) => String(x ?? "").trim().slice(0, max);
+
+/** Checks a name, email and wallet under the minimum-data rule. Empty email or wallet means none. */
+function checkFields(name: string, email: string, wallet: string) {
   if (!name) throw new Error("A contact needs a name");
   for (const v of [name, email]) if (SA_ID.test(v.replace(/\s/g, ""))) throw new Error("ArcRail does not collect ID numbers. Remove it and save again");
   if (email && !EMAIL.test(email)) throw new Error("That email address does not look right");
   if (wallet && !WALLET.test(wallet)) throw new Error("A wallet is a 0x address of 40 hex characters");
+}
+
+/** Build a contact from posted fields under the minimum-data rule: name, kind, email, wallet. No ID numbers. */
+export function minimalContact(b: Books, input: { name?: unknown; kind?: unknown; email?: unknown; wallet?: unknown }): Contact {
+  const name = str(input.name, 120), email = str(input.email, 200), wallet = str(input.wallet, 42);
+  checkFields(name, email, wallet);
   return { id: nextId(b, "c"), name, kind: input.kind === "supplier" ? "supplier" : "customer", ...(email ? { email } : {}), ...(wallet ? { wallet: wallet.toLowerCase() } : {}) };
+}
+
+/**
+ * Change a contact's name, email or wallet under the same minimum-data rules. A field left out is kept; an empty
+ * email or wallet removes it. Kind and id never change (documents depend on them). Checked in full before anything
+ * changes. An erased contact stays erased.
+ */
+export function updateContact(b: Books, id: string, input: { name?: unknown; email?: unknown; wallet?: unknown }): Contact {
+  const c = mustContact(b, id);
+  if (isErased(c)) throw new Error(`${id} was erased. Its details cannot be added back`);
+  const name = input.name === undefined ? c.name : str(input.name, 120);
+  const email = input.email === undefined ? c.email ?? "" : str(input.email, 200);
+  const wallet = input.wallet === undefined ? c.wallet ?? "" : str(input.wallet, 42);
+  checkFields(name, email, wallet);
+  c.name = name;
+  if (email) c.email = email; else delete c.email;
+  if (wallet) c.wallet = wallet.toLowerCase(); else delete c.wallet;
+  return c;
 }
 
 const ERASED = (id: string) => `Erased contact ${id}`;

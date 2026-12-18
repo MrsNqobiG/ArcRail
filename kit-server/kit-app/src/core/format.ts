@@ -53,6 +53,7 @@ export const healthWords = (band: string | null | undefined) => BANDS[band ?? ""
 
 /** Plain names for the less common money actions. */
 export const KIND: Record<string, string> = {
+  "fx-trade": "StableFX trade (USDC and EURC)",
   refund: "Refund to a customer",
   "contract-make": "Contract put on Arc",
   "contract-step": "Contract step",

@@ -6,6 +6,17 @@ export const contactName = (b: Books | null, id: string) => b?.contacts.find((c)
 export const short = (h: string) => `${h.slice(0, 8)}…${h.slice(-4)}`;
 export const EXPLORER = "https://explorer.testnet.arc.io";
 
+/** The contact form's wallet check, before the server checks again: blank (no wallet) or 0x and 40 hex characters. */
+export const walletProblem = (v: string) => (!v.trim() || /^0x[0-9a-fA-F]{40}$/.test(v.trim()) ? null : "A wallet is 0x followed by 40 hex characters (0-9, a-f)");
+
+/** A batch interval in plain words: whole hours, whole minutes, else seconds. */
+export function intervalText(sec: number) {
+  const unit = (n: number, word: string) => `${n} ${word}${n === 1 ? "" : "s"}`;
+  if (sec % 3600 === 0) return unit(sec / 3600, "hour");
+  if (sec % 60 === 0) return unit(sec / 60, "minute");
+  return unit(sec, "second");
+}
+
 export function downloadCsv(name: string, rows: (string | number)[][]) {
   const csv = rows.map((r) => r.map((c) => `"${String(c).replace(/"/g, '""')}"`).join(",")).join("\n");
   const a = document.createElement("a");

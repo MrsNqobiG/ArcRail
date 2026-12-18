@@ -18,7 +18,7 @@ interface View {
   providers: { id: string; label: string; quotes: boolean; trades: boolean; needs: string | null }[];
 }
 type Quote =
-  | { ok: true; id: string; sell: string; buy: string; amount: string; wei: string; estimatedOut: string; minOut: string; fees: Fee[]; pricedBy: string; rate: string | null; feeBps: number; seconds: number }
+  | { ok: true; id: string; sell: string; buy: string; amount: string; wei?: string; estimatedOut: string; minOut: string; fees?: Fee[]; pricedBy: string; rate: string | null; feeBps: number; seconds: number; fee?: string; circleRate?: string }
   | { ok: false; message: string };
 type Good = Extract<Quote, { ok: true }>;
 type Price = { ok: true; priceOnly: true; sell: string; buy: string; amount: string; estimatedOut: string; rate: string | null; circleRate: string; fee: string; pricedBy: string; why: string | null } | { ok: false; message: string };
@@ -58,9 +58,11 @@ function Fx() {
     setPrice(null);
     try {
       if (provider === "stablefx") {
-        const pr = await call<Price>("fxQuote", { sell, buy, amount, provider });
-        if (pr.ok) setPrice(pr);
-        else setError(pr.message);
+        // A firm quote when StableFX can trade here, otherwise a price to compare.
+        const pr = await call<Price | Quote>("fxQuote", { sell, buy, amount, provider });
+        if (!pr.ok) setError(pr.message);
+        else if ("priceOnly" in pr) setPrice(pr);
+        else setQuote({ q: pr, gotAt: Date.now() });
         return;
       }
       const q = await call<Quote>("fxQuote", { sell, buy, amount });
@@ -87,6 +89,7 @@ function Fx() {
   }
 
   const q = quote?.q;
+  const firmSfx = q?.fee !== undefined;
   const expired = !!quote && left <= 0 && !busy;
   const stablefx = data?.providers.find((p) => p.id === "stablefx");
   return (
@@ -176,9 +179,17 @@ function Fx() {
               rows={[
                 ["You sell", <span className="text-lg">{q.amount} {q.sell}</span>],
                 ["Rate", q.rate ? `1 ${q.sell} = ${q.rate} ${q.buy}` : "unknown"],
-                ["You get about", <span className="text-lg">{q.estimatedOut} {q.buy}</span>],
-                ["At the least", `${q.minOut} ${q.buy}`],
-                ...feeRows(q.fees),
+                ...(firmSfx
+                  ? ([
+                      ["You get", <span className="text-lg">{q.estimatedOut} {q.buy}</span>],
+                      ["StableFX fee", q.fee === "0" ? "None" : `${q.fee} ${q.buy}, already taken off what you get`],
+                      ["How it settles", "Both sides pay into Circle's trade contract on Arc; it swaps them together, or returns the money"],
+                    ] as [string, React.ReactNode][])
+                  : ([
+                      ["You get about", <span className="text-lg">{q.estimatedOut} {q.buy}</span>],
+                      ["At the least", `${q.minOut} ${q.buy}`],
+                      ...feeRows(q.fees ?? []),
+                    ] as [string, React.ReactNode][])),
                 ["ArcRail FX fee", q.feeBps === 0 ? "None (switched off on the test network)" : `${(q.feeBps / 100).toFixed(2)}%`],
               ]}
             />
@@ -211,19 +222,23 @@ function Fx() {
                 Back
               </Button>
             </div>
-            <p className="mt-3 text-xs text-haze">The price can move a little before it settles; you never get less than "At the least". The same limits apply as everywhere: 1 USDC each, 5 USDC per hour.</p>
+            <p className="mt-3 text-xs text-haze">
+              {firmSfx
+                ? "A firm price from Circle StableFX: what you get is fixed. StableFX trades are 2 to 2.5 USDC's worth each, their own limit, and count toward the 5 USDC per hour."
+                : 'The price can move a little before it settles; you never get less than "At the least". The same limits apply as everywhere: 1 USDC each, 5 USDC per hour.'}
+            </p>
           </Card>
         ) : (
           <Card>
             <form onSubmit={ask} className="space-y-4">
               <Choice label="What to sell" value={sell} onChange={setSell} options={[["USDC", "Dollars to euros"], ["EURC", "Euros to dollars"]]} />
               {stablefx?.quotes && (
-                <Choice label="Who prices it" value={provider} onChange={setProvider} options={[["appkit-swap", "App Kit swap"], ["stablefx", "Circle StableFX (price only)"]]} />
+                <Choice label="Who prices it" value={provider} onChange={setProvider} options={[["appkit-swap", "App Kit swap (up to 1)"], ["stablefx", stablefx.trades ? "Circle StableFX (2 to 2.5)" : "Circle StableFX (price only)"]]} />
               )}
               <Field id="fx-amount" label={`Amount of ${NAME[sell]} to sell`} inputMode="decimal" placeholder="0.10" value={amount} onChange={(e) => setAmount(e.target.value)} required />
               {error && <Notice tone="bad">{error}</Notice>}
               <Button type="submit" disabled={asking}>
-                {asking ? "Asking for a price…" : provider === "stablefx" ? "Get a StableFX price" : "Get a quote"}
+                {asking ? "Asking for a price…" : provider === "stablefx" && !stablefx?.trades ? "Get a StableFX price" : "Get a quote"}
               </Button>
             </form>
           </Card>
@@ -231,11 +246,13 @@ function Fx() {
 
         {stablefx && (
           <Card title="Who prices this">
-            <p className="text-sm text-mist">Conversions here are made by App Kit swap, and each quote says who priced it.</p>
+            <p className="text-sm text-mist">Each quote says who priced it. App Kit swap converts up to 1 USDC at a time, at the market price, never below "At the least".</p>
             <p className="mt-2 text-sm text-mist">
-              {stablefx.quotes
-                ? "Circle StableFX, a separate Circle product for vetted institutions, is connected to its test (sandbox) service. You can compare its price for 2 USDC or more. " + (stablefx.needs ?? "")
-                : "Circle StableFX, a separate Circle product for vetted institutions, is not connected: " + (stablefx.needs ?? "") + "."}
+              {stablefx.trades
+                ? "Circle StableFX, Circle's exchange for businesses, is connected to its test (sandbox) service. Professional traders quote a firm price; you sign to accept, your money goes into Circle's trade contract on Arc, and both sides settle together or not at all. Trades are 2 to 2.5 USDC's worth."
+                : stablefx.quotes
+                  ? "Circle StableFX, Circle's exchange for businesses, is connected to its test (sandbox) service. You can compare its price for 2 USDC or more. " + (stablefx.needs ?? "")
+                  : "Circle StableFX, Circle's exchange for businesses, is not connected: " + (stablefx.needs ?? "") + "."}
             </p>
           </Card>
         )}

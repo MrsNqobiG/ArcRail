@@ -73,19 +73,21 @@ const RESUMABLE = ["bridge-in", "bridge-out", "earn-in", "earn-out", "loan-open"
  */
 export function resumeAction(s: State, id: string, now: number): State {
   const a = s.actions.find((x) => x.id === id);
-  if (!a || a.status !== "checking" || a.resumed || !RESUMABLE.includes(a.kind)) throw new Error("This action cannot be resumed.");
+  // A StableFX trade (a swap with Circle's trade id) can be finished: paying in is checked again before anything is signed.
+  if (!a || a.status !== "checking" || a.resumed || !(RESUMABLE.includes(a.kind) || (a.kind === "swap" && a.tradeId))) throw new Error("This action cannot be resumed.");
   if (s.actions.some((x) => x.status === "running" && now - x.createdAt < STALE_MS)) throw new Error("Another money action is still running. Wait for it to finish.");
   return { ...s, actions: s.actions.map((x) => (x.id === id ? { ...x, status: "running" as const, resumed: true, createdAt: now } : x)) };
 }
 
 export type ActionOutcome =
-  | { status: "done"; txHash: string; explorerUrl?: string; amountOut?: string }
-  | { status: "failed"; reason: string; txHash?: string; explorerUrl?: string; retryAtBps?: number }
-  | { status: "checking"; reason: string; txHash?: string; explorerUrl?: string };
+  | { status: "done"; txHash: string; explorerUrl?: string; amountOut?: string; tradeId?: string }
+  | { status: "failed"; reason: string; txHash?: string; explorerUrl?: string; retryAtBps?: number; tradeId?: string }
+  | { status: "checking"; reason: string; txHash?: string; explorerUrl?: string; tradeId?: string };
 
 export function finishAction(s: State, id: string, outcome: ActionOutcome): State {
   const current = s.actions.find((a) => a.id === id);
   if (!current) throw new Error("No action with that id.");
   if (current.status !== "running") throw new Error("This action already finished.");
-  return { ...s, actions: s.actions.map((a) => (a.id === id ? { ...a, ...outcome } : a)) };
+  // A finished action keeps no stale "why it is not finished" note.
+  return { ...s, actions: s.actions.map((a) => (a.id === id ? { ...a, ...(outcome.status === "done" ? { reason: undefined } : {}), ...outcome } : a)) };
 }

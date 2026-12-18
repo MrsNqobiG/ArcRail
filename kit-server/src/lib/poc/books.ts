@@ -17,7 +17,11 @@ export interface Account { code: string; name: string; type: AccountType; live?:
 export type Tracking = Record<string, string>;
 export interface Entry { id: string; txn: string; date: string; account: string; amount: Wei; memo: string; ref?: string; tracking?: Tracking }
 
-export interface Contact { id: string; name: string; kind: "customer" | "supplier"; email?: string; wallet?: string }
+export interface Contact {
+  id: string; name: string; kind: "customer" | "supplier"; email?: string; wallet?: string;
+  /** Hidden from new documents; kept because documents or bank rules name it. */
+  archived?: boolean;
+}
 /**
  * A document line. The quantity is qty4: the quantity × 10^4 as an integer string ("15000" = 1.5), never a float.
  * `qty` is the whole-number field of books saved before fractional quantities; migrateBooks converts it on load.
@@ -1164,6 +1168,14 @@ export const retainedFees = (b: Books) => (b.settlements ?? []).reduce((t, s) =>
 export const payoutGas = (b: Books) =>
   (b.settlements ?? []).reduce((t, s) => t + w(s.gas ?? "0"), 0n) + (b.refunds ?? []).reduce((t, r) => t + w(r.gas ?? "0"), 0n)
   + (b.batches ?? []).reduce((t, x) => t + w(x.gas ?? "0"), 0n);
+
+/**
+ * Payouts already on chain whose network fee the wallet sync has not recorded yet (it trails the tip by a few blocks).
+ * Until it has, ArcRail's net fees are overstated by that fee, so a close would show a false mismatch.
+ */
+export const payoutsAwaitingGas = (b: Books) =>
+  (b.settlements ?? []).filter((s) => s.status === "settled" && !s.batchId && s.gas === undefined).length
+  + (b.batches ?? []).filter((x) => x.status === "settled" && x.gas === undefined).length;
 
 /** ArcRail's net fees: fees kept less payout gas. The collection wallet holds the merchant's ledger 1000 plus this. */
 export const arcrailNetFees = (b: Books) => retainedFees(b) - payoutGas(b);

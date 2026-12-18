@@ -19,7 +19,7 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { engineOutcome, journalRecord } from "./payouts.ts";
 import { capMessage } from "./caps.ts";
-import { intentSecretOk,
+import { payoutsAwaitingGas, intentSecretOk,
   assess, balance, convertPo, convertQuote, createIntent, createPurchase, createSales, mustPurchase, mustSales,
   beginRefund, markDuplicatePayout, markRefundRefused, mustRefund, nextRefundRequestId, recordRefund, refundStep,
   arcrailNetFees, backfillSettlements, beginBatch, beginSettlement, dueBatches, nextBatchRequestId, recordBatch, refuseBatch, correctPastPayoutGas, beginTransfer, bookTransferGas, recordTransfer, refuseTransfer, expireIntent, writeOffSmallBalance, billNotPayable, expireIntentsOfVoided, routedBills, closePaidRequests, createIntentCovering, enableSettlement, markSettlementRefused, nextSettlementRequestId, recordSettlement, type Settlement, observe, outstanding, reconcile, recordBillPayment, refreshStatus, resolveException, runClose, voidSales, markBillPaidDemo, parseQty, manualJournal, type Books, type Line, usdcHeldForRand, floatBalance, instantPayout, payoutGasNow, type Ccy,
@@ -32,7 +32,8 @@ import { MICRO, usdc, w } from "./money.ts";
 import { screener } from "./compliance.server.ts";
 import { kitAction, kitStatus } from "./kits.server.ts";
 import { archiveBeforeReset, complianceAction } from "./compliance/actions.server.ts";
-import { minimalContact } from "./compliance/privacy.ts";
+import { minimalContact, updateContact } from "./compliance/privacy.ts";
+import { removeContact, restoreContact } from "./contacts.ts";
 import { decideReview, reviewCleared } from "./compliance/review.ts";
 
 /** Screen unprocessed inbound senders (Circle Compliance Engine or local fallback), then reconcile. */
@@ -291,6 +292,9 @@ async function act(body: Body) {
     switch (t) {
       case "sync": { const r = await syncWallet(b); const done = await screenedReconcile(b); return { ...r, processed: done.length }; }
       case "contact.create": { const c = minimalContact(b, body); b.contacts.push(c); return c; } // POPIA minimum-data rule
+      case "contact.update": return updateContact(b, s(body.id), { name: body.name, email: body.email, wallet: body.wallet }); // same rule on edits
+      case "contact.remove": return removeContact(b, s(body.id)); // archived, not deleted, once documents or bank rules name it
+      case "contact.restore": return restoreContact(b, s(body.id));
       case "sales.create": {
         // A rand invoice (SIMULATION): prices typed in rand, kept in USDC at the demo rate frozen on the invoice.
         const zar = body.currency === "ZAR";
@@ -418,7 +422,12 @@ async function act(body: Body) {
       case "risk.update": b.risk = riskUpdate(b.risk, body.rules); return b.risk;
       case "journal.create": { const ls = (body.lines as Body[]).map((l) => ({ account: s(l.account), amount: usdc(s(l.debit || "0")) - usdc(s(l.credit || "0")), tracking: trackingIn(l.tracking) })); return { txn: manualJournal(b, s(body.narration), ls) }; }
       // The collection wallet also holds ArcRail's retained fees; the merchant's ledger is compared with the rest.
-      case "close.run": { await syncWallet(b).catch(() => undefined); await screenedReconcile(b); return runClose(b, (await onChainBalance(b.org.collectionWallet)) - arcrailNetFees(b) - routedBills(b) - usdcHeldForRand(b) - floatBalance(b)); }
+      case "close.run": {
+        await syncWallet(b).catch(() => undefined); await screenedReconcile(b);
+        // A payout sent seconds ago: wait for the sync to see it (and its network fee) rather than report a false mismatch.
+        for (let i = 0; i < 5 && payoutsAwaitingGas(b) > 0; i++) { await new Promise((r) => setTimeout(r, 3000)); await syncWallet(b).catch(() => undefined); await screenedReconcile(b); }
+        if (payoutsAwaitingGas(b) > 0) throw new Error("A payout sent moments ago is not visible on chain yet. Run the close again in a minute.");
+        return runClose(b, (await onChainBalance(b.org.collectionWallet)) - arcrailNetFees(b) - routedBills(b) - usdcHeldForRand(b) - floatBalance(b)); }
       case "payout.markDuplicate": return markDuplicatePayout(b, s(body.excId));
       case "payout.refund": return refundDuplicate(b, s(body.refundId), body.ack === true);
       // Payouts missed for receipts matched before settlement was on: queued once (fee posted once). Sending stays "Settle queued now".
@@ -516,6 +525,7 @@ export async function handlePocApi(request: Request): Promise<Response> {
       if (route[0] === "cashflow") return json(cashForecast(b, url.searchParams.get("asOf") || new Date().toISOString().slice(0, 10)));
       if (route[0] === "insights") { const q = url.searchParams; return json(insights(b, q.get("asOf") || new Date().toISOString().slice(0, 10), Math.min(24, Math.max(1, Number(q.get("months")) || 6)))); }
       if (route[0] === "kits") return json(await kitStatus(b));
+      if (route[0] === "screening") return json(screener.status()); // on or off and why; names settings, never their values
       if (route[0] === "network") return json(await networkStatus());
       if (route[0] === "report") {
         const q = url.searchParams, from = q.get("from") || undefined, to = q.get("to") || undefined;

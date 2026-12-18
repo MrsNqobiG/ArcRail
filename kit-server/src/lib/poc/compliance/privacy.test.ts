@@ -5,7 +5,7 @@ import { approveSales, createIntent, createSales, emptyBooks, observe, reconcile
 import { usdc } from "../money.ts";
 import { trialBalance } from "../reports.ts";
 import { publicInvoice, shareInvoice } from "../xero.ts";
-import { PRIVACY_NOTICE, eraseContact, exportContact, minimalContact } from "./privacy.ts";
+import { PRIVACY_NOTICE, eraseContact, exportContact, minimalContact, updateContact } from "./privacy.ts";
 import { complianceOf } from "./state.ts";
 
 const WALLET = "0x00000000000000000000000000000000000c0111";
@@ -116,4 +116,52 @@ test("privacy notice covers the POPIA s18 items and is marked for legal review",
   for (const want of [/responsible party/i, /purpose/i, /voluntary|mandatory/i, /Information Regulator/, /object/i, /correct/i, /five years|5 years/i, /across a border|outside South Africa/i, /legal review required/i])
     assert.match(text, want);
   assert.doesNotMatch(text, /\b(is|are) (fully )?(compliant|approved)\b/i);
+});
+
+test("update: name, email and wallet change under the same minimum-data rules; kind and id stay", () => {
+  const b = emptyBooks(WALLET);
+  b.contacts.push(minimalContact(b, { name: "Lumen", kind: "supplier", email: "a@b.co", wallet: PAYER }));
+  const id = b.contacts[0]!.id;
+  const c = updateContact(b, id, { name: " Lumen Roasters ", email: "orders@lumen.co.za", wallet: "0xABCDEFabcdef0000000000000000000000000001", kind: "customer", idNumber: "8001015009087" } as never);
+  assert.equal(c, b.contacts[0]);
+  assert.equal(c.id, id);
+  assert.equal(c.kind, "supplier");
+  assert.equal(c.name, "Lumen Roasters");
+  assert.equal(c.email, "orders@lumen.co.za");
+  assert.equal(c.wallet, "0xabcdefabcdef0000000000000000000000000001");
+  assert.deepEqual(Object.keys(c).sort(), ["email", "id", "kind", "name", "wallet"]);
+});
+
+test("update: an empty email or wallet removes it; a field left out is kept", () => {
+  const b = emptyBooks(WALLET);
+  b.contacts.push(minimalContact(b, { name: "Lumen", kind: "supplier", email: "a@b.co", wallet: PAYER }));
+  const id = b.contacts[0]!.id;
+  updateContact(b, id, { email: "" });
+  assert.equal(b.contacts[0]!.email, undefined);
+  assert.equal(b.contacts[0]!.wallet, PAYER.toLowerCase());
+  assert.equal(b.contacts[0]!.name, "Lumen");
+  updateContact(b, id, { wallet: " " });
+  assert.equal(b.contacts[0]!.wallet, undefined);
+});
+
+test("update: a bad wallet, email, ID number or blank name is refused and nothing changes", () => {
+  const b = emptyBooks(WALLET);
+  b.contacts.push(minimalContact(b, { name: "Lumen", kind: "supplier", email: "a@b.co", wallet: PAYER }));
+  const id = b.contacts[0]!.id;
+  const before = JSON.stringify(b.contacts[0]);
+  assert.throws(() => updateContact(b, id, { wallet: "0x12" }), /wallet/);
+  assert.throws(() => updateContact(b, id, { wallet: `0x${"g".repeat(40)}` }), /wallet/);
+  assert.throws(() => updateContact(b, id, { wallet: PAYER.slice(2) + "00" }), /wallet/);
+  assert.throws(() => updateContact(b, id, { email: "nope", name: "Changed" }), /email/);
+  assert.throws(() => updateContact(b, id, { name: "Sipho 8001015009087" }), /ID number/);
+  assert.throws(() => updateContact(b, id, { name: "  " }), /name/);
+  assert.throws(() => updateContact(b, "nobody", { name: "X" }), /No contact/);
+  assert.equal(JSON.stringify(b.contacts[0]), before);
+});
+
+test("update: an erased contact cannot be given details again", () => {
+  const { b } = withCustomer();
+  const id = b.contacts[0]!.id;
+  eraseContact(b, id);
+  assert.throws(() => updateContact(b, id, { name: "Thandi Mokoena" }), /erased/);
 });

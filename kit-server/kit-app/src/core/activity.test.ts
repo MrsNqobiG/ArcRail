@@ -66,3 +66,24 @@ test("a checking action can be resumed once, by hand, and never a swap or a pay-
   assert.throws(() => resumeAction(t, "s1", NOW), /cannot be resumed/);
   assert.throws(() => resumeAction(t, "nope", NOW), /cannot be resumed/);
 });
+
+test("a StableFX trade left checking can be finished once, by hand; a plain swap still cannot", () => {
+  let s = beginAction(emptyState(), { ...swap, id: "f1" });
+  s = finishAction(s, "f1", { status: "checking", reason: "unpaid", tradeId: "521f475d-5ed4-4806-9b90-ffb56fed0a6e" });
+  assert.equal(s.actions[0]!.tradeId, "521f475d-5ed4-4806-9b90-ffb56fed0a6e");
+  s = resumeAction(s, "f1", NOW + 1);
+  assert.equal(s.actions[0]!.status, "running");
+  s = finishAction(s, "f1", { status: "checking", reason: "still settling", tradeId: "521f475d-5ed4-4806-9b90-ffb56fed0a6e" });
+  assert.throws(() => resumeAction(s, "f1", NOW + 2), /cannot be resumed/, "once only");
+  let p = beginAction(emptyState(), { ...swap, id: "p1" });
+  p = finishAction(p, "p1", { status: "checking", reason: "unsure" });
+  assert.throws(() => resumeAction(p, "p1", NOW + 1), /cannot be resumed/);
+});
+
+test("a finished action keeps no stale reason", () => {
+  let s = beginAction(emptyState(), { ...swap, id: "r1" });
+  s = finishAction(s, "r1", { status: "checking", reason: "not paid in", tradeId: "t" });
+  s = resumeAction(s, "r1", NOW + 1);
+  s = finishAction(s, "r1", { status: "done", txHash: "0xbb", tradeId: "t" });
+  assert.equal(s.actions[0]!.reason, undefined);
+});

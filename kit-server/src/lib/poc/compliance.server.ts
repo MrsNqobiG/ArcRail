@@ -22,6 +22,18 @@ interface Reply { result?: string; decision?: { ruleName?: string; actions?: str
 
 export interface ScreenerOptions { apiKey?: string; chain?: string; fetch?: typeof fetch; timeoutMs?: number }
 
+const NO_KEY = "Circle Compliance Engine not configured: CIRCLE_API_KEY not set";
+const NO_CHAIN = `Circle Compliance Engine does not list Arc Testnet; set CIRCLE_COMPLIANCE_CHAIN to screen on a listed chain (${SCREEN_DOC})`;
+
+/** Whether Circle screening is switched on, and why. Names the settings, never their values. */
+export function screeningStatus(o: { apiKey?: string; chain?: string }) {
+  const fallback = `When Circle is off or does not answer, the ${LOCAL} decides. A Circle verdict can only tighten it.`;
+  if (!o.apiKey) return { on: false, why: NO_KEY, fallback };
+  if (!o.chain) return { on: false, why: NO_CHAIN, fallback };
+  const test = o.apiKey.startsWith("TEST_API_KEY") ? " With a testnet key, verdicts follow Circle's test-address suffixes, not real screening." : "";
+  return { on: true, why: `${CIRCLE} screens each sender's address as a ${o.chain} address.${test}`, fallback };
+}
+
 export function createScreener(o: ScreenerOptions) {
   const doFetch = o.fetch ?? fetch;
   const cache = new Map<string, { at: number; s: Screening }>();
@@ -57,8 +69,8 @@ export function createScreener(o: ScreenerOptions) {
   }
 
   async function screen(address: string): Promise<Screening> {
-    if (!o.apiKey) return local("Circle Compliance Engine not configured: CIRCLE_API_KEY not set");
-    if (!o.chain) return local(`Circle Compliance Engine does not list Arc Testnet; set CIRCLE_COMPLIANCE_CHAIN to screen on a listed chain (${SCREEN_DOC})`);
+    if (!o.apiKey) return local(NO_KEY);
+    if (!o.chain) return local(NO_CHAIN);
     if (!/^0x[0-9a-fA-F]{40}$/.test(address)) return local("counterparty is not an on-chain address");
     const key = address.toLowerCase();
     const hit = cache.get(key);
@@ -74,7 +86,7 @@ export function createScreener(o: ScreenerOptions) {
     return Object.fromEntries(out);
   }
 
-  return { screen, screenMany };
+  return { screen, screenMany, status: () => screeningStatus(o) };
 }
 
 /** The app's screener: configuration from named environment variables only. */

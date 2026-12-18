@@ -44,7 +44,7 @@ export function DocForm({ side, kinds, onSave, onCancel }: { side: "customer" | 
     <Card title={`New ${kinds.find((k) => k.id === kind)?.label.toLowerCase()}`} className="mb-5">
       <div className="grid gap-3 md:grid-cols-5">
         <label className="text-xs text-slate-500">Type<select className={`${input} mt-1 w-full`} value={kind} onChange={(e) => setKind(e.target.value)}>{kinds.map((k) => <option key={k.id} value={k.id}>{k.label}</option>)}</select></label>
-        <label className="text-xs text-slate-500 md:col-span-2">{side === "customer" ? "Customer" : "Supplier"}<select className={`${input} mt-1 w-full`} value={contactId} onChange={(e) => { setContactId(e.target.value); setAppliesTo(""); }}><option value="">Choose…</option>{books?.contacts.filter((c) => c.kind === side).map((c) => <option key={c.id} value={c.id}>{c.name}</option>)}</select></label>
+        <label className="text-xs text-slate-500 md:col-span-2">{side === "customer" ? "Customer" : "Supplier"}<select className={`${input} mt-1 w-full`} value={contactId} onChange={(e) => { setContactId(e.target.value); setAppliesTo(""); }}><option value="">Choose…</option>{books?.contacts.filter((c) => c.kind === side && !c.archived).map((c) => <option key={c.id} value={c.id}>{c.name}</option>)}</select></label>
         <label className="text-xs text-slate-500">Due date<input type="date" className={`${input} mt-1 w-full`} value={dueDate} onChange={(e) => setDue(e.target.value)} /></label>
         <label className="text-xs text-slate-500">Reference<input className={`${input} mt-1 w-full`} value={reference} onChange={(e) => setRef(e.target.value)} /></label>
         {side === "customer" && kind === "invoice" && books?.fiat && <>

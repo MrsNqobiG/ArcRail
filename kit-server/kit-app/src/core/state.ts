@@ -70,6 +70,8 @@ export interface MoneyAction {
   retryAtBps?: number;
   /** Set once an action has been resumed by hand; it cannot be resumed again. */
   resumed?: boolean;
+  /** For a Circle StableFX trade: Circle's trade id, so a trade left unpaid or settling can be finished. */
+  tradeId?: string;
 }
 
 export interface State {

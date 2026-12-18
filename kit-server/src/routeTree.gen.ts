@@ -16,11 +16,13 @@ import { Route as AppIndexRouteImport } from './routes/app.index'
 import { Route as AppAccountingRouteImport } from './routes/app.accounting'
 import { Route as AppArchiveRouteImport } from './routes/app.archive'
 import { Route as AppComplianceRouteImport } from './routes/app.compliance'
+import { Route as AppContactsRouteImport } from './routes/app.contacts'
 import { Route as AppItemsRouteImport } from './routes/app.items'
 import { Route as AppPurchasesRouteImport } from './routes/app.purchases'
 import { Route as AppReconcileRouteImport } from './routes/app.reconcile'
 import { Route as AppReportsRouteImport } from './routes/app.reports'
 import { Route as AppSalesRouteImport } from './routes/app.sales'
+import { Route as AppSettingsRouteImport } from './routes/app.settings'
 import { Route as AppDesignRouteImport } from './routes/app_.design'
 import { Route as IIdRouteImport } from './routes/i.$id'
 import { Route as LegalPrivacyRouteImport } from './routes/legal.privacy'
@@ -64,6 +66,11 @@ const AppComplianceRoute = AppComplianceRouteImport.update({
   path: '/compliance',
   getParentRoute: () => AppRoute,
 } as any)
+const AppContactsRoute = AppContactsRouteImport.update({
+  id: '/contacts',
+  path: '/contacts',
+  getParentRoute: () => AppRoute,
+} as any)
 const AppItemsRoute = AppItemsRouteImport.update({
   id: '/items',
   path: '/items',
@@ -87,6 +94,11 @@ const AppReportsRoute = AppReportsRouteImport.update({
 const AppSalesRoute = AppSalesRouteImport.update({
   id: '/sales',
   path: '/sales',
+  getParentRoute: () => AppRoute,
+} as any)
+const AppSettingsRoute = AppSettingsRouteImport.update({
+  id: '/settings',
+  path: '/settings',
   getParentRoute: () => AppRoute,
 } as any)
 const AppDesignRoute = AppDesignRouteImport.update({
@@ -132,11 +144,13 @@ export interface FileRoutesByFullPath {
   '/app/accounting': typeof AppAccountingRoute
   '/app/archive': typeof AppArchiveRoute
   '/app/compliance': typeof AppComplianceRoute
+  '/app/contacts': typeof AppContactsRoute
   '/app/items': typeof AppItemsRoute
   '/app/purchases': typeof AppPurchasesRoute
   '/app/reconcile': typeof AppReconcileRoute
   '/app/reports': typeof AppReportsRoute
   '/app/sales': typeof AppSalesRoute
+  '/app/settings': typeof AppSettingsRoute
   '/app/design': typeof AppDesignRoute
   '/i/$id': typeof IIdRoute
   '/legal/privacy': typeof LegalPrivacyRoute
@@ -152,11 +166,13 @@ export interface FileRoutesByTo {
   '/app/accounting': typeof AppAccountingRoute
   '/app/archive': typeof AppArchiveRoute
   '/app/compliance': typeof AppComplianceRoute
+  '/app/contacts': typeof AppContactsRoute
   '/app/items': typeof AppItemsRoute
   '/app/purchases': typeof AppPurchasesRoute
   '/app/reconcile': typeof AppReconcileRoute
   '/app/reports': typeof AppReportsRoute
   '/app/sales': typeof AppSalesRoute
+  '/app/settings': typeof AppSettingsRoute
   '/app/design': typeof AppDesignRoute
   '/i/$id': typeof IIdRoute
   '/legal/privacy': typeof LegalPrivacyRoute
@@ -174,11 +190,13 @@ export interface FileRoutesById {
   '/app/accounting': typeof AppAccountingRoute
   '/app/archive': typeof AppArchiveRoute
   '/app/compliance': typeof AppComplianceRoute
+  '/app/contacts': typeof AppContactsRoute
   '/app/items': typeof AppItemsRoute
   '/app/purchases': typeof AppPurchasesRoute
   '/app/reconcile': typeof AppReconcileRoute
   '/app/reports': typeof AppReportsRoute
   '/app/sales': typeof AppSalesRoute
+  '/app/settings': typeof AppSettingsRoute
   '/app_/design': typeof AppDesignRoute
   '/i/$id': typeof IIdRoute
   '/legal/privacy': typeof LegalPrivacyRoute
@@ -197,11 +215,13 @@ export interface FileRouteTypes {
     | '/app/accounting'
     | '/app/archive'
     | '/app/compliance'
+    | '/app/contacts'
     | '/app/items'
     | '/app/purchases'
     | '/app/reconcile'
     | '/app/reports'
     | '/app/sales'
+    | '/app/settings'
     | '/app/design'
     | '/i/$id'
     | '/legal/privacy'
@@ -217,11 +237,13 @@ export interface FileRouteTypes {
     | '/app/accounting'
     | '/app/archive'
     | '/app/compliance'
+    | '/app/contacts'
     | '/app/items'
     | '/app/purchases'
     | '/app/reconcile'
     | '/app/reports'
     | '/app/sales'
+    | '/app/settings'
     | '/app/design'
     | '/i/$id'
     | '/legal/privacy'
@@ -238,11 +260,13 @@ export interface FileRouteTypes {
     | '/app/accounting'
     | '/app/archive'
     | '/app/compliance'
+    | '/app/contacts'
     | '/app/items'
     | '/app/purchases'
     | '/app/reconcile'
     | '/app/reports'
     | '/app/sales'
+    | '/app/settings'
     | '/app_/design'
     | '/i/$id'
     | '/legal/privacy'
@@ -317,6 +341,13 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof AppComplianceRouteImport
       parentRoute: typeof AppRoute
     }
+    '/app/contacts': {
+      id: '/app/contacts'
+      path: '/contacts'
+      fullPath: '/app/contacts'
+      preLoaderRoute: typeof AppContactsRouteImport
+      parentRoute: typeof AppRoute
+    }
     '/app/items': {
       id: '/app/items'
       path: '/items'
@@ -350,6 +381,13 @@ declare module '@tanstack/react-router' {
       path: '/sales'
       fullPath: '/app/sales'
       preLoaderRoute: typeof AppSalesRouteImport
+      parentRoute: typeof AppRoute
+    }
+    '/app/settings': {
+      id: '/app/settings'
+      path: '/settings'
+      fullPath: '/app/settings'
+      preLoaderRoute: typeof AppSettingsRouteImport
       parentRoute: typeof AppRoute
     }
     '/app_/design': {
@@ -408,11 +446,13 @@ interface AppRouteChildren {
   AppAccountingRoute: typeof AppAccountingRoute
   AppArchiveRoute: typeof AppArchiveRoute
   AppComplianceRoute: typeof AppComplianceRoute
+  AppContactsRoute: typeof AppContactsRoute
   AppItemsRoute: typeof AppItemsRoute
   AppPurchasesRoute: typeof AppPurchasesRoute
   AppReconcileRoute: typeof AppReconcileRoute
   AppReportsRoute: typeof AppReportsRoute
   AppSalesRoute: typeof AppSalesRoute
+  AppSettingsRoute: typeof AppSettingsRoute
   AppIndexRoute: typeof AppIndexRoute
 }
 
@@ -420,11 +460,13 @@ const AppRouteChildren: AppRouteChildren = {
   AppAccountingRoute: AppAccountingRoute,
   AppArchiveRoute: AppArchiveRoute,
   AppComplianceRoute: AppComplianceRoute,
+  AppContactsRoute: AppContactsRoute,
   AppItemsRoute: AppItemsRoute,
   AppPurchasesRoute: AppPurchasesRoute,
   AppReconcileRoute: AppReconcileRoute,
   AppReportsRoute: AppReportsRoute,
   AppSalesRoute: AppSalesRoute,
+  AppSettingsRoute: AppSettingsRoute,
   AppIndexRoute: AppIndexRoute,
 }
 

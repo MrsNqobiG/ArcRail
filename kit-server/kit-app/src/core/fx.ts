@@ -1,9 +1,9 @@
 /**
  * FX: US dollars (USDC) to euros (EURC) and back, with a quote that lasts 30 seconds. Pure.
  *
- * The screen talks to an FxProvider. App Kit's swap prices and trades. Circle StableFX (a permissioned product) can
- * give real sandbox prices when its key is present, but never trades here: its minimum is above this app's limit.
- * Every quote says which one priced it; nothing imitates StableFX.
+ * The screen talks to an FxProvider. App Kit's swap prices and trades. Circle StableFX (a permissioned product) gives
+ * real sandbox prices when its key is present, and trades from 2 to 2.5 USDC's worth when the wallet is held at
+ * Circle (core/stablefx.ts). Every quote says which one priced it; nothing imitates StableFX.
  */
 import { decimalToWei } from "./rates.ts";
 import { swapFee } from "./more.ts";
@@ -21,6 +21,8 @@ export interface FxAsk {
 export interface FxQuote {
   id: string;
   provider: FxProviderId;
+  /** A firm StableFX quote: what the wallet will sign to accept it, already checked (core/stablefx.ts). */
+  sfx?: { quoteId: string; typedData: unknown; sold6: string; bought6: string; fee6: string; expiresAt: string | null };
   sell: FxCurrency;
   buy: FxCurrency;
   /** What is sold, as the kit's 6-decimal text. */
@@ -41,7 +43,7 @@ export interface FxProvider<Q = unknown, R = unknown> {
 const NEEDS_STABLEFX = "Needs a Circle StableFX key (Circle Hub sandbox)";
 /** Circle StableFX's own minimum per quote and trade, as its sandbox reports it (3 Dec 2026). */
 export const STABLEFX_MIN = "2.00";
-const STABLEFX_NO_TRADES = "StableFX trades start at 2 USDC, and this app's limit is 1 USDC per payment, so StableFX trading is not switched on. The price is shown for comparison only.";
+const STABLEFX_NO_TRADES = "StableFX trades need the wallet held at Circle, which signs the trade. With this wallet the price is shown for comparison only.";
 
 export interface FxProviderInfo {
   id: FxProviderId;
@@ -50,12 +52,15 @@ export interface FxProviderInfo {
   trades: boolean;
   needs: string | null;
 }
-/** What the screen lists. StableFX prices only when a sandbox key is present; it never trades in this app. */
-export function fxProviders(stableFxKey: boolean): FxProviderInfo[] {
+/**
+ * What the screen lists. StableFX prices when a sandbox key is present, and trades (2 to 2.5 USDC's worth, its own
+ * limit; see core/stablefx.ts) when the wallet is held at Circle, which signs the trade's permits.
+ */
+export function fxProviders(stableFxKey: boolean, canTrade = false): FxProviderInfo[] {
   return [
     { id: "appkit-swap", label: "Priced by App Kit swap", quotes: true, trades: true, needs: null },
     stableFxKey
-      ? { id: "stablefx", label: "Priced by Circle StableFX (sandbox)", quotes: true, trades: false, needs: STABLEFX_NO_TRADES }
+      ? { id: "stablefx", label: "Priced by Circle StableFX (sandbox)", quotes: true, trades: canTrade, needs: canTrade ? null : STABLEFX_NO_TRADES }
       : { id: "stablefx", label: "Circle StableFX", quotes: false, trades: false, needs: NEEDS_STABLEFX },
   ];
 }

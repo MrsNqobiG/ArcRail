@@ -15,10 +15,9 @@ const NAV = [
   { to: "/app/accounting", label: "Accounting" },
   { to: "/app/reports", label: "Reports" },
   { to: "/app/compliance", label: "Compliance" },
+  { to: "/app/contacts", label: "Contacts" },
+  { to: "/app/settings", label: "Settings" },
 ] as const;
-
-/** Not built yet: shown greyed out, not as links. */
-const SOON = ["Contacts", "Settings"] as const;
 
 function Shell() {
   return (
@@ -31,9 +30,6 @@ function Shell() {
             <nav aria-label="Merchant app" className="-mx-1 flex min-w-0 gap-1 overflow-x-auto text-sm [scrollbar-width:none] max-md:order-3 max-md:w-full">
               {NAV.map((n) => (
                 <Link key={n.to} to={n.to} activeOptions={{ exact: "exact" in n }} className="whitespace-nowrap rounded px-3 py-1.5 text-white/80 hover:bg-white/10 hover:text-white" activeProps={{ className: "bg-white/15 text-white" }}>{n.label}</Link>
-              ))}
-              {SOON.map((label) => (
-                <span key={label} aria-disabled="true" title="Coming soon" className="cursor-not-allowed whitespace-nowrap rounded px-3 py-1.5 text-white/60">{label} <span className="text-[10px] uppercase">soon</span></span>
               ))}
             </nav>
             <OrgBadge />

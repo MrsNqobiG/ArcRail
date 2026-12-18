@@ -136,8 +136,9 @@ test("the app signs a contract call directly in exactly one place, and only call
   assert.match(body, /createContractExecutionTransaction\(/, "and it is inside circleCall");
   assert.ok(body.indexOf("if (!allowedCall(call) && !allowedOwnCall(call, owned)) throw") > 0 && body.indexOf("if (!allowedCall(call) && !allowedOwnCall(call, owned)) throw") < body.indexOf("createContractExecutionTransaction("), "every call is checked before it is signed");
   assert.match(body, /contractAddress: call\.to, callData: call\.data, /, "what is signed is exactly what was checked");
-  assert.ok(!/abiFunctionSignature|createTransaction\(|signTransaction|signTypedData|signMessage/.test(engine), "no other way to sign or call through Circle directly");
-  assert.equal([...engine.matchAll(/circleCall\(/g)].length, 7, "circleCall is used only by batchSend, jobFund (twice), agentSign, ownSign and ownStake");
+  assert.ok(!/abiFunctionSignature|createTransaction\(|signTransaction|signMessage/.test(engine), "no other way to sign or call through Circle directly");
+  assert.ok(!/signTypedData/.test(engine.replace("async function sfxSign(", "").replace(/client\.signTypedData\(\{ walletAddress: s\.address, blockchain: "ARC-TESTNET", data: JSON\.stringify\(td\)/, "")), "typed data is signed only in sfxSign, StableFX's checked signer");
+  assert.equal([...engine.matchAll(/circleCall\(/g)].length, 8, "circleCall is used only by batchSend, jobFund (twice), agentSign, ownSign, ownStake and the StableFX Permit2 approval");
   assert.equal([...engine.matchAll(/\.deployContract\(/g)].length, 1, "exactly one place puts a contract on Arc");
   assert.match(engine, /const code = built\.contracts\[kind\];/, "and its code comes from the compiled templates by name");
   assert.match(engine, /abiJson: JSON\.stringify\(code\.abi\), bytecode: code\.bytecode, /, "never from the caller");
@@ -148,13 +149,19 @@ test("the app signs a contract call directly in exactly one place, and only call
   assert.match(batch, /target: USDC_ERC20, allowFailure: false/, "only USDC, and all or nothing");
 });
 
-test("only the engine reads the StableFX key, and it only ever talks to Circle's sandbox for prices", () => {
+test("only the engine reads the StableFX key, it only ever talks to Circle's sandbox, and it signs only checked messages", () => {
   for (const f of all.filter((f) => f.path !== ENGINE)) assert.ok(!/CIRCLE_STABLEFX_API_KEY|env\.stablefx|api-sandbox\.circle\.com/.test(f.text), f.path + " must not touch the StableFX key or API");
   const engine = all.find((f) => f.path === ENGINE)!.text;
   assert.match(engine, /const STABLEFX_API = "https:\/\/api-sandbox\.circle\.com\/v1\/exchange\/stablefx";/, "sandbox only");
   assert.ok(!/api\.circle\.com\/v1\/exchange/.test(engine.replace("api-sandbox.circle.com", "")), "never the live StableFX API");
-  assert.deepEqual([...engine.matchAll(/STABLEFX_API \+ "([^"]+)"/g)].map((m) => m[1]), ["/quotes"], "only prices are asked for: no trades, no funding");
-  assert.match(engine, /type: "reference"/, "a price-only quote, which commits nothing");
+  const paths = [...engine.matchAll(/sfx\("(POST|GET)", "([^"]+)"/g)].map((m) => m[1] + " " + m[2]);
+  assert.deepEqual([...new Set(paths)].sort(), ["GET /trades", "GET /trades/", "POST /fund", "POST /quotes", "POST /signatures/funding/presign", "POST /trades"], "quotes, trades, funding, trade status and the read-only trade list only");
+  assert.equal([...engine.matchAll(/STABLEFX_API \+/g)].length, 1, "every StableFX call goes through sfx()");
+  assert.match(engine, /type: "reference"/, "the price-only quote commits nothing");
+  // Typed data is signed in one place, and each signature is preceded by its check in core/stablefx.ts.
+  assert.equal([...engine.matchAll(/\.signTypedData\(/g)].length, 1, "one place signs typed data");
+  const run = engine.slice(engine.indexOf("export async function stableFxTrade("));
+  assert.ok(run.length > 0 && run.indexOf("checkTradeSign(") < run.indexOf("sfxSign(") && run.indexOf("checkFundingSign(") < run.lastIndexOf("sfxSign("), "each message is checked before it is signed");
 });
 
 test("the engine uses only the named earn and borrow calls", () => {

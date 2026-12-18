@@ -25,11 +25,11 @@ function More() {
   const [f, setF] = useState<Record<string, string>>({});
   const [resuming, setResuming] = useState<string | null>(null);
   const [resumeNote, setResumeNote] = useState<string | null>(null);
-  async function resume(id: string) {
+  async function resume(id: string, kind: string) {
     setResuming(id);
     setResumeNote(null);
     try {
-      const r = await call<{ ok: boolean; message?: string; action?: MoneyAction }>("loanResume", { id });
+      const r = await call<{ ok: boolean; message?: string; action?: MoneyAction }>(kind === "fx-trade" ? "fxFinish" : "loanResume", { id });
       setResumeNote(r.ok ? (r.action?.status === "done" ? "Finished." : (r.action?.reason ?? "Still not clear. Check your wallet.")) : (r.message ?? "Could not be picked up."));
     } catch (e) {
       setResumeNote(e instanceof Error ? e.message : "Something went wrong.");
@@ -213,7 +213,7 @@ function More() {
                   <li key={a.id} className="flex items-center gap-3 py-3 text-sm">
                     <span className="flex-1">{KIND[a.kind] ?? a.kind}</span>
                     <span className="tabular-nums">{showUsdc(a.wei)}</span>
-                    <Button quiet disabled={resuming !== null} onClick={() => resume(a.id)}>
+                    <Button quiet disabled={resuming !== null} onClick={() => resume(a.id, a.kind)}>
                       {resuming === a.id ? "Picking up…" : "Pick up"}
                     </Button>
                   </li>

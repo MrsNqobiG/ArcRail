@@ -250,6 +250,8 @@ export const PARTS: readonly Part[] = [
       "src/app/DocApproval.tsx",
       "src/app/WhereMoneyIs.tsx",
       "src/app/RandPanel.tsx",
+      "src/routes/app.contacts.tsx",
+      "src/routes/app.settings.tsx",
     ],
     fns: [
       {
@@ -260,6 +262,8 @@ export const PARTS: readonly Part[] = [
       { name: "DocForm", file: "src/app/DocForm.tsx", does: "The form for the lines of an invoice or bill." },
       { name: "Shell", file: "src/routes/app.tsx", does: "The app's top bar and page frame." },
       { name: "Sales", file: "src/routes/app.sales.tsx", does: "Quotes, invoices and payment links." },
+      { name: "Contacts", file: "src/routes/app.contacts.tsx", does: "Lists customers and suppliers with what each owes or is owed, and adds, edits, archives or restores them." },
+      { name: "Settings", file: "src/routes/app.settings.tsx", does: "Shows the organisation, fee, wallets and screening status, and sets the batch interval and settlement currency." },
       { name: "Pay", file: "src/routes/pay.$id.tsx", does: "The page where a customer pays an invoice." },
       {
         name: "MoveToCollection",
@@ -338,7 +342,7 @@ export const PARTS: readonly Part[] = [
     layer: "api",
     name: "Desk front door",
     does: "The only way into the desk's server. It turns away requests from other websites, will not accept a destination (money can only go to our own wallets), checks every input, and sends each step back as it happens.",
-    files: ["src/lib/arcrail/http.server.ts", "src/lib/arcrail/source.server.ts", "src/lib/arcrail/origin.ts", "src/lib/arcrail/origin.test.ts", "src/lib/arcrail/anynode.ts", "src/lib/arcrail/anynode.test.ts", "src/lib/arcrail/gatehealth.test.ts", "src/lib/arcrail/tunnelgate.ts", "src/lib/arcrail/tunnelgate.test.ts", "scripts/test-link.ts", "scripts/cloud-start.mjs", "scripts/fly-secrets.mjs", "scripts/render-deploy.mjs", "scripts/render-redeploy.mjs"],
+    files: ["src/lib/arcrail/http.server.ts", "src/lib/arcrail/source.server.ts", "src/lib/arcrail/origin.ts", "src/lib/arcrail/origin.test.ts", "src/lib/arcrail/anynode.ts", "src/lib/arcrail/anynode.test.ts", "src/lib/arcrail/gatehealth.test.ts", "src/lib/arcrail/tunnelgate.ts", "src/lib/arcrail/tunnelgate.test.ts", "scripts/test-link.ts", "scripts/cloud-start.mjs", "scripts/fly-secrets.mjs", "scripts/render-deploy.mjs", "scripts/render-redeploy.mjs", "scripts/demo-wallet.mjs", "scripts/railway-live.mjs"],
     fns: [
       {
         name: "handleArcApi",
@@ -414,6 +418,7 @@ export const PARTS: readonly Part[] = [
       "src/lib/poc/chain.server.test.ts",
       "src/lib/poc/store.test.ts",
       "src/lib/poc/intentid.test.ts",
+      "src/lib/poc/closeready.test.ts",
     ],
     fns: [
       { name: "handlePocApi", does: "Sends every /api/poc request to the right place." },
@@ -501,6 +506,8 @@ export const PARTS: readonly Part[] = [
       "src/lib/poc/audit-live.test.ts",
       "src/lib/poc/settlerules.test.ts",
       "src/lib/poc/settlerules.ts",
+      "src/lib/poc/contacts.ts",
+      "src/lib/poc/contacts.test.ts",
     ],
     fns: [
       { name: "post", does: "Records an accounting entry, or refuses one that does not balance." },
@@ -521,6 +528,8 @@ export const PARTS: readonly Part[] = [
       { name: "runClose", does: "Closes a period, checking the books against the real balance on the blockchain." },
       { name: "usdc", file: "src/lib/poc/money.ts", does: "Turns typed text into an exact amount." },
       { name: "profitLoss", file: "src/lib/poc/reports.ts", does: "Builds the profit and loss report." },
+      { name: "contactBook", file: "src/lib/poc/contacts.ts", does: "Lists each contact with what they owe or are owed, from the same ledger as the aged reports." },
+      { name: "removeContact", file: "src/lib/poc/contacts.ts", does: "Deletes a contact nothing names, and archives one that documents or bank rules still name." },
     ],
     calls: ["pocxero", "fiat", "policy"],
     stages: [],
@@ -729,6 +738,11 @@ export const PARTS: readonly Part[] = [
         does: "Checks one address, and falls back to the local blocklist if anything goes wrong.",
         file: "src/lib/poc/compliance.server.ts",
       },
+      {
+        name: "screeningStatus",
+        does: "Says whether Circle screening is on and why, naming the settings but never their values.",
+        file: "src/lib/poc/compliance.server.ts",
+      },
     ],
     calls: ["pocbooks"],
     stages: [],
@@ -919,6 +933,7 @@ export const PARTS: readonly Part[] = [
       { name: "auditFile", file: "src/lib/poc/compliance/records.ts", does: "Builds the CSV or JSON audit file for a date range." },
       { name: "complianceAction", file: "src/lib/poc/compliance/actions.server.ts", does: "Runs the compliance actions posted to the merchant API." },
       { name: "minimalContact", file: "src/lib/poc/compliance/privacy.ts", does: "Keeps only a contact's name, kind, email and wallet, and refuses an ID number." },
+      { name: "updateContact", file: "src/lib/poc/compliance/privacy.ts", does: "Changes a contact's name, email or wallet under the same rules, and never brings back an erased contact." },
       { name: "eraseContact", file: "src/lib/poc/compliance/privacy.ts", does: "Removes a person's details and keeps the ledger and transaction evidence." },
       { name: "travelRows", file: "src/lib/poc/compliance/travel.ts", does: "Shows the travel-rule details each outbound transfer would need; never blocks a send." },
       { name: "decideReview", file: "src/lib/poc/compliance/review.ts", does: "Records a person's release or reject of a screening hold, with the reason and who decided." },

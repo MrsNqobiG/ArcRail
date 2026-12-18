@@ -6,6 +6,7 @@
 import { decodeFunctionData, encodeFunctionData, erc20Abi, isAddress, keccak256, parseAbi, toHex } from "viem";
 import { USDC_ERC20 } from "../shared/desk.ts";
 import { BATCH_ABI, BATCH_CONTRACT } from "./batch.ts";
+import { PERMIT2, PERMIT2_MAX_UNITS, STABLEFX_TOKENS } from "./stablefx.ts";
 
 export const AGENT_IDENTITY = "0x8004A818BFB912233c491871b3d84c89A494BD9e" as const;
 export const AGENT_JOBS = "0x0747EEf0706327138c69792bF28Cd525089e4583" as const;
@@ -105,10 +106,14 @@ export function allowedCall(call: Call): { kind: string; money: boolean } | null
       if (d.functionName === "submit" || d.functionName === "complete") return { kind: d.functionName, money: false };
       return null;
     }
-    if (to === USDC_ERC20.toLowerCase()) {
+    if (to === USDC_ERC20.toLowerCase() || to === STABLEFX_TOKENS.EURC.toLowerCase()) {
       const d = decodeFunctionData({ abi: erc20Abi, data: call.data });
-      if (d.functionName !== "approve") return null;
-      return d.args[0].toLowerCase() === AGENT_JOBS.toLowerCase() && d.args[1] > 0n && d.args[1] <= MAX_UNITS ? { kind: "approve", money: false } : null;
+      if (d.functionName !== "approve" || d.args[1] <= 0n) return null;
+      const spender = d.args[0].toLowerCase();
+      // Agent jobs (USDC only, one job's pay) or Permit2 for one StableFX trade (core/stablefx.ts).
+      if (to === USDC_ERC20.toLowerCase() && spender === AGENT_JOBS.toLowerCase()) return d.args[1] <= MAX_UNITS ? { kind: "approve", money: false } : null;
+      if (spender === PERMIT2.toLowerCase()) return d.args[1] <= PERMIT2_MAX_UNITS ? { kind: "approve", money: false } : null;
+      return null;
     }
   } catch {
     return null;

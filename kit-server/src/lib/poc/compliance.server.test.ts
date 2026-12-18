@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { createScreener, SCREEN_URL } from "./compliance.server.ts";
+import { createScreener, SCREEN_URL, screeningStatus } from "./compliance.server.ts";
 
 const ADDR = "0x2222222222222222222222222222222222222222";
 type Call = { url: string; init: RequestInit };
@@ -115,4 +115,27 @@ test("screenMany returns a map keyed by lower-case address, de-duplicated", asyn
   const m = await createScreener({ apiKey: "k", chain: "ETH", fetch: f }).screenMany([ADDR, ADDR.toUpperCase().replace("0X", "0x")]);
   assert.deepEqual(Object.keys(m), [ADDR]);
   assert.equal(calls.length, 1);
+});
+
+test("status: off without an API key, off without a screening chain, on with both; never shows the key", () => {
+  const off1 = screeningStatus({ chain: "ETH-SEPOLIA" });
+  assert.equal(off1.on, false);
+  assert.match(off1.why, /CIRCLE_API_KEY/);
+  const off2 = screeningStatus({ apiKey: "TEST_API_KEY:secret:value" });
+  assert.equal(off2.on, false);
+  assert.match(off2.why, /Arc Testnet/);
+  const on = screeningStatus({ apiKey: "TEST_API_KEY:secret:value", chain: "ETH-SEPOLIA" });
+  assert.equal(on.on, true);
+  assert.match(on.why, /ETH-SEPOLIA/);
+  assert.match(on.why, /test-address/);
+  for (const s of [off1, off2, on]) {
+    assert.match(s.fallback, /local blocklist/);
+    assert.doesNotMatch(JSON.stringify(s), /secret/);
+  }
+});
+
+test("status matches what screen() does: off means the local blocklist decides", async () => {
+  const { f } = stub(() => ok({}));
+  const s = await createScreener({ fetch: f, chain: "ETH-SEPOLIA" }).screen(ADDR);
+  assert.equal(s.detail, screeningStatus({ chain: "ETH-SEPOLIA" }).why);
 });

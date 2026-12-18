@@ -1,7 +1,7 @@
 /** Guards for the merchant app's display helpers (docs/AUDIT_BOOKS.md). */
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { billPayOutcome, confirmText, errorsAfter, reportCsvCell, shownError } from "./format.ts";
+import { billPayOutcome, confirmText, errorsAfter, intervalText, reportCsvCell, shownError, walletProblem } from "./format.ts";
 
 test("bill payment: an all-refused batch is a failure with the reasons, not 'done'", () => {
   const num = (id: string) => ({ b1: "BILL-0001", b2: "BILL-0002" })[id] ?? id;
@@ -59,4 +59,21 @@ test("pct: a share of a whole as a whole percent for bar widths, from bigint wei
   assert.equal(pct(-u, 4n * u), 0); // a negative never draws backwards
   assert.equal(pct(1n, 10n ** 30n), 1); // tiny but non-zero still shows a sliver
   assert.equal(pct(2n * u, 3n * u), 67); // rounds half up
+});
+
+test("wallet check on the contact form: 0x and 40 hex characters, or blank for none", () => {
+  assert.equal(walletProblem(""), null);
+  assert.equal(walletProblem("  "), null);
+  assert.equal(walletProblem("0x1111111111111111111111111111111111111111"), null);
+  assert.equal(walletProblem(" 0xABCDEFabcdef0000000000000000000000000001 "), null);
+  for (const bad of ["0x12", "1111111111111111111111111111111111111111", `0x${"g".repeat(40)}`, `0x${"1".repeat(41)}`])
+    assert.match(walletProblem(bad) ?? "", /0x.*40/);
+});
+
+test("batch interval shown in plain words", () => {
+  assert.equal(intervalText(60), "1 minute");
+  assert.equal(intervalText(900), "15 minutes");
+  assert.equal(intervalText(3600), "1 hour");
+  assert.equal(intervalText(21_600), "6 hours");
+  assert.equal(intervalText(90), "90 seconds");
 });

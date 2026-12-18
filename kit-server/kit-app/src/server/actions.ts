@@ -7,6 +7,7 @@ import { agentIdFrom, agentInfo, balanceOf, hourOutflows, chainTime, hasCode, ow
 import { batchCall } from "../core/batch.ts";
 import { ARC_CONTRACTS, agentNumber, WAITING } from "../core/arc.ts";
 import { FX_QUOTE_MS, fxPair, fxProviders, fxRate, stableFxProvider, takeQuote, type FxProvider, type FxQuote } from "../core/fx.ts";
+import { netReceived, reviewStableFx } from "../core/stablefx.ts";
 import { ownCall, STEPS, templateArgs, TEMPLATE_NAME, TEMPLATES } from "../core/templates.ts";
 import { completeJobCall, createJobCall, JOB_STATUS, nextJobStep, registerAgentCall, setBudgetCall, submitJobCall } from "../core/calls.ts";
 import { billPayable, bookRefund, invoicePayable, payBill, billHeld, refundable, reviewBatch, screenPayout, screenStop } from "../core/books.ts";
@@ -58,6 +59,10 @@ import {
   fxFeeNow,
   stableFxQuote,
   stableFxReady,
+  stableFxTradableQuote,
+  stableFxPayIn,
+  stableFxTrade,
+  stableFxTradeReady,
   vaultRewards,
   walletOn,
   signerMode,
@@ -1066,8 +1071,8 @@ export async function moreView() {
     // Half-done bridges and vault moves the kit says can be picked up again. Kept in memory only, so a restart clears it.
     resumable: store
       .read()
-      .actions.filter((a) => a.status === "checking" && !a.resumed && !a.kind.startsWith("loan-") && canResumeHeld(loanKey(a.id)))
-      .map((a) => ({ id: a.id, kind: a.kind, wei: a.wei })),
+      .actions.filter((a) => a.status === "checking" && !a.resumed && ((a.kind === "swap" && a.tradeId) || (!a.kind.startsWith("loan-") && canResumeHeld(loanKey(a.id)))))
+      .map((a) => ({ id: a.id, kind: a.kind === "swap" ? "fx-trade" : a.kind, wei: a.wei })),
     actions: await Promise.all(
       store
         .read()
@@ -1818,20 +1823,13 @@ const appKitFx: FxProvider<Extract<Awaited<ReturnType<typeof swapQuote>>, { ok: 
 export async function fxView() {
   const wallet = kitWallet();
   const [usdcWei, eurcWei] = wallet.ok ? await Promise.all([balanceOf(wallet.address), eurcOf(wallet.address)]) : [null, null];
-  return { address: wallet.ok ? wallet.address : null, walletProblem: wallet.ok ? null : wallet.reason, usdcWei: str(usdcWei), eurcWei: str(eurcWei), feeBps: fxFeeNow(), quoteSeconds: FX_QUOTE_MS / 1000, providers: fxProviders(stableFxReady()) };
+  return { address: wallet.ok ? wallet.address : null, walletProblem: wallet.ok ? null : wallet.reason, usdcWei: str(usdcWei), eurcWei: str(eurcWei), feeBps: fxFeeNow(), quoteSeconds: FX_QUOTE_MS / 1000, providers: fxProviders(stableFxReady(), stableFxTradeReady()) };
 }
 
 export async function fxQuote(body: Record<string, unknown>) {
   const pair = fxPair(text(body.sell, 10), text(body.buy, 10));
   if (!pair) return { ok: false as const, message: "FX is between US dollars (USDC) and euros (EURC)." };
-  if (text(body.provider, 20) === "stablefx") {
-    // A price from Circle StableFX's sandbox, for comparison. It can be looked at, never acted on here.
-    const sfx = stableFxProvider(stableFxReady() ? stableFxQuote : null);
-    const p = await sfx.quote({ ...pair, amount: text(body.amount, 30) });
-    if (!p.ok) return p;
-    const info = fxProviders(true)[1]!;
-    return { ok: true as const, priceOnly: true as const, sell: pair.sell, buy: pair.buy, amount: p.sold, estimatedOut: p.bought, rate: fxRate(p.sold, p.bought), circleRate: p.rate, fee: p.fee, pricedBy: info.label, why: info.needs };
-  }
+  if (text(body.provider, 20) === "stablefx") return stableFxQuoteFor(pair, text(body.amount, 30));
   const q = await appKitFx.quote({ ...pair, amount: text(body.amount, 30) });
   if (!q.ok) return q;
   const quotedAt = Date.now();
@@ -1844,7 +1842,108 @@ export async function fxQuote(body: Record<string, unknown>) {
 export async function fxConfirm(body: Record<string, unknown>) {
   const taken = takeQuote(fxBook, text(body.id, 30), Date.now());
   if (!taken.ok) return taken;
-  return taken.quote.provider === "stablefx" ? stableFxProvider(null).confirm(taken.quote) : appKitFx.confirm(taken.quote);
+  return taken.quote.provider === "stablefx" ? stableFxConfirm(taken.quote) : appKitFx.confirm(taken.quote);
+}
+
+/** The StableFX review, with live balances and the hour ledger. The amount comes from the server's own record. */
+async function stableFxReview(sell: "USDC" | "EURC", buy: "USDC" | "EURC", amount: string) {
+  const wallet = kitWallet();
+  if (!wallet.ok) return { ok: false as const, code: "NO_WALLET", message: wallet.reason };
+  const [usdcWei, eurcWei, price] = await Promise.all([balanceOf(wallet.address), eurcOf(wallet.address), rates()]);
+  return reviewStableFx({ sell, buy, amount, usdcWei, eurcWei, eurcUsd: price.eurc, hourSpentWei: hourSpent() });
+}
+
+/**
+ * A StableFX quote. With the wallet held at Circle it is a firm quote the owner can accept (checked against the limits
+ * first, and its trade message checked before it is even shown); otherwise a price to compare, which commits nothing.
+ */
+async function stableFxQuoteFor(pair: { sell: "USDC" | "EURC"; buy: "USDC" | "EURC" }, amount: string) {
+  const info = fxProviders(true, stableFxTradeReady())[1]!;
+  if (!stableFxTradeReady()) {
+    const p = await stableFxProvider(stableFxReady() ? stableFxQuote : null).quote({ ...pair, amount });
+    if (!p.ok) return p;
+    return { ok: true as const, priceOnly: true as const, sell: pair.sell, buy: pair.buy, amount: p.sold, estimatedOut: netReceived(p.bought, p.fee) ?? p.bought, rate: fxRate(p.sold, netReceived(p.bought, p.fee) ?? p.bought), circleRate: p.rate, fee: p.fee, pricedBy: info.label, why: info.needs };
+  }
+  const r = await stableFxReview(pair.sell, pair.buy, amount);
+  if (!r.ok) return { ok: false as const, message: r.message };
+  const q = await stableFxTradableQuote({ sell: r.sell, buy: r.buy, amount: r.amount, sold6: r.sold6 });
+  if (!q.ok) return q;
+  const id = newId();
+  if (fxBook.size > 50) fxBook.delete(fxBook.keys().next().value!);
+  // Circle's fee comes out of what is bought, so the owner is shown (and the books record) what actually arrives.
+  const net = netReceived(q.bought, q.fee);
+  if (!net) return { ok: false as const, message: "Circle's price could not be read, so no quote is shown." };
+  fxBook.set(id, { id, provider: "stablefx", sell: r.sell, buy: r.buy, amount: r.amount, estimatedOut: net, minOut: net, quotedAt: Date.now(), used: false, sfx: { quoteId: q.quoteId, typedData: q.typedData, sold6: r.sold6.toString(), bought6: q.bought6.toString(), fee6: q.fee6.toString(), expiresAt: q.expiresAt } });
+  return { ok: true as const, id, sell: r.sell, buy: r.buy, amount: q.sold, estimatedOut: net, minOut: net, rate: fxRate(q.sold, net), circleRate: q.rate, fee: q.fee, pricedBy: info.label, feeBps: 0, seconds: secondsLeft(q.expiresAt) };
+}
+
+/** Seconds until Circle's own quote runs out, never more than the app's 30. */
+const secondsLeft = (expiresAt: string | null) => {
+  const left = expiresAt ? Math.floor((Date.parse(expiresAt) - Date.now()) / 1000) : FX_QUOTE_MS / 1000;
+  return Math.max(0, Math.min(FX_QUOTE_MS / 1000, Number.isFinite(left) ? left : 0));
+};
+
+const STABLEFX_STEPS = [["check", "Checked against your limits"], ["trade", "Trade agreed with Circle StableFX"], ["allow", "Permit2 may take exactly this amount"], ["fund", "Paid into the trade contract on Arc"], ["settle", "Both sides settled"], ["finish", "Finished"]] as const;
+
+/** Accepts a firm StableFX quote. Limits are checked again with live balances and reserved before anything is signed. */
+async function stableFxConfirm(q: FxQuote) {
+  if (!q.sfx) return { ok: false as const, message: "This quote cannot be accepted. Ask for a new quote." };
+  if (secondsLeft(q.sfx.expiresAt) < 2) return { ok: false as const, message: "Circle's quote has run out. Ask for a new quote." };
+  const r = await stableFxReview(q.sell, q.buy, q.amount);
+  if (!r.ok) return { ok: false as const, message: r.message };
+  if (r.sold6.toString() !== q.sfx.sold6) return { ok: false as const, message: "This quote no longer matches. Ask for a new quote." };
+  const id = q.id;
+  const step = track(id, STABLEFX_STEPS);
+  change((s) => beginAction(s, { id, kind: "swap", wei: r.wei, capWei: r.capWei, tokenIn: r.sell, tokenOut: r.buy, now: Date.now() }));
+  let outcome: ActionOutcome;
+  let at = "check";
+  try {
+    step("check", "doing");
+    await takeCapNow(r.capWei);
+    outcome = await stableFxTrade({ sell: r.sell, buy: r.buy, sold6: r.sold6, bought6: BigInt(q.sfx.bought6), fee6: BigInt(q.sfx.fee6), quoteId: q.sfx.quoteId, typedData: q.sfx.typedData, bought: q.estimatedOut }, id, (k) => {
+      at = k;
+      step(k, "doing");
+    });
+  } catch (e) {
+    outcome = failedOutcome(e, "The StableFX trade was refused.");
+  }
+  if (outcome.status === "done") step("finish", "done");
+  else if (outcome.status === "failed") step(at, "failed");
+  kept.clear();
+  const s = change((state) => finishAction(state, id, outcome));
+  return { ok: true as const, action: s.actions.find((a) => a.id === id)! };
+}
+
+/**
+ * Finishes a StableFX trade that was agreed but left unpaid or settling. By hand, once. Circle's record of the trade
+ * must still match what was agreed (currency and exact amount sold) before anything is signed; nothing is reserved
+ * again, because the amount was reserved against the limits when the trade was agreed.
+ */
+export async function fxFinish(body: Record<string, unknown>) {
+  const id = validId(text(body.id, 30));
+  const a = store.read().actions.find((x) => x.id === id);
+  if (!a || a.kind !== "swap" || !a.tradeId || (a.tokenIn !== "USDC" && a.tokenIn !== "EURC")) return { ok: false as const, message: "This is not a StableFX trade that can be finished." };
+  const sell = a.tokenIn;
+  const tradeId = a.tradeId;
+  const step = track(id, STABLEFX_STEPS);
+  change((s) => resumeAction(s, id, Date.now()));
+  let outcome: ActionOutcome;
+  let at = "trade";
+  try {
+    step("check", "done");
+    step("trade", "done");
+    outcome = await stableFxPayIn({ tradeId, sell, sold6: BigInt(a.wei) / 10n ** 12n, bought: a.amountOut ?? "" }, id, (k) => {
+      at = k;
+      step(k, "doing");
+    });
+  } catch (e) {
+    outcome = { status: "checking", reason: e instanceof Error ? e.message.slice(0, 200) : "Finishing the trade did not give a clear answer.", tradeId };
+  }
+  if (outcome.status === "done") step("finish", "done");
+  else if (outcome.status === "failed") step(at, "failed");
+  kept.clear();
+  const s = change((state) => finishAction(state, id, outcome));
+  return { ok: true as const, action: s.actions.find((x) => x.id === id)! };
 }
 
 /** The Network screen: which Arc nodes answer, how fresh they are, and what the network charges right now. */
@@ -1931,6 +2030,7 @@ const ALL_ACTIONS = {
   loanTakeCheck,
   loanTake,
   loanResume,
+  fxFinish,
   sellQuote,
   sellConfirm,
   outQuote,
