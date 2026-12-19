@@ -1,5 +1,7 @@
 @import "tailwindcss";
 @import "tw-animate-css";
+/* ArcRail design system (preview at /app/design). Scoped to .ds; changes nothing else. */
+@import "./design/tokens.css";
 
 @custom-variant dark (&:is(.dark *));
 

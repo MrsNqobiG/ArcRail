@@ -10,11 +10,13 @@ export default tseslint.config(
   {
     ignores: [
       "dist/**",
+      ".claude/**",
       ".output/**",
       ".vercel/**",
       ".nitro/**",
       "node_modules/**",
       "src/routeTree.gen.ts",
+      "kit-app/**",
     ],
   },
   js.configs.recommended,

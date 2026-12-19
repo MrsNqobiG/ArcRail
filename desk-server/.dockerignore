@@ -1,0 +1,14 @@
+.git
+node_modules
+.output
+dist
+.data
+.data.*
+.env
+.env.*
+!.env.example
+recovery
+.claude
+.netlify
+kit-app
+*.log

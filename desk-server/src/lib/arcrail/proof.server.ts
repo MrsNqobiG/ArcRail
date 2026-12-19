@@ -7,6 +7,7 @@ import {
 } from "viem";
 import { ARC_TESTNET_CHAIN_ID, ARC_WITNESS_RPCS } from "./arc-chain.ts";
 import { clientFor } from "./rpc.ts";
+import { plainError } from "./plainerror.ts";
 import type { Attestation, Evidence, RawHeader, RawReceipt } from "./proof.ts";
 
 type Loose = { request: (args: { method: string; params: unknown[] }) => Promise<unknown> };
@@ -80,7 +81,7 @@ export async function gatherEvidence(txHash: Hex): Promise<Evidence | null> {
         return {
           provider,
           ok: false,
-          error: e instanceof Error ? e.message.slice(0, 120) : "rpc failed",
+          error: plainError(e, "not answering").slice(0, 120),
         };
       }
     }),

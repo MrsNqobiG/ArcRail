@@ -1,0 +1,276 @@
+/*
+ * ArcRail design system tokens: the desk's palette and motion with the RAAYL site's type and layout.
+ * Scoped to `.ds`, so nothing outside a `.ds` wrapper changes. Dark is the brand default; light follows the
+ * reader's system, or `data-theme` on the wrapper forces either. Every text pair here is checked for WCAG 2.2 AA.
+ */
+
+@theme inline {
+  --color-canvas: var(--ds-canvas);
+  --color-surface: var(--ds-surface);
+  --color-raised: var(--ds-raised);
+  --color-sunken: var(--ds-sunken);
+  --color-fg: var(--ds-fg);
+  --color-fg-muted: var(--ds-fg-muted);
+  --color-fg-subtle: var(--ds-fg-subtle);
+  --color-line: var(--ds-line);
+  --color-line-strong: var(--ds-line-strong);
+  --color-field: var(--ds-field);
+  --color-action: var(--ds-action);
+  --color-action-hover: var(--ds-action-hover);
+  --color-action-fg: var(--ds-action-fg);
+  --color-link: var(--ds-link);
+  --color-focus: var(--ds-focus);
+  --color-ok: var(--ds-ok);
+  --color-ok-soft: var(--ds-ok-soft);
+  --color-warn: var(--ds-warn);
+  --color-warn-soft: var(--ds-warn-soft);
+  --color-bad: var(--ds-bad);
+  --color-bad-soft: var(--ds-bad-soft);
+  --color-info: var(--ds-info);
+  --color-info-soft: var(--ds-info-soft);
+  --color-sim: var(--ds-sim);
+  --color-sim-soft: var(--ds-sim-soft);
+  --color-test: var(--ds-test);
+  --color-test-soft: var(--ds-test-soft);
+  --color-neutral-soft: var(--ds-neutral-soft);
+
+  --text-eyebrow: 0.6875rem;
+  --text-eyebrow--line-height: 1rem;
+  --text-eyebrow--letter-spacing: 0.16em;
+  --text-display: clamp(2rem, 1.4rem + 2.6vw, 3.25rem);
+  --text-display--line-height: 1.02;
+  --text-display--letter-spacing: -0.03em;
+  --text-title: clamp(1.5rem, 1.25rem + 1vw, 2rem);
+  --text-title--line-height: 1.1;
+  --text-title--letter-spacing: -0.02em;
+
+  --duration-micro: 150ms;
+  --duration-ui: 300ms;
+  --duration-drift: 700ms;
+}
+
+/* Dark: the desk's night sky. */
+.ds {
+  --ds-canvas: #050a1e;
+  --ds-surface: #0a1236;
+  --ds-raised: #121c4c;
+  --ds-sunken: #070d29;
+  --ds-fg: #f2f5ff;
+  --ds-fg-muted: #b4bee3;
+  --ds-fg-subtle: #8f9bcb;
+  --ds-line: rgb(143 179 255 / 18%);
+  --ds-line-strong: rgb(143 179 255 / 34%);
+  --ds-field: rgb(143 179 255 / 55%);
+  --ds-action: #4a5de0;
+  --ds-action-hover: #3f52d6;
+  --ds-action-fg: #ffffff;
+  --ds-link: #9dbcff;
+  --ds-focus: #4aa8ff;
+  --ds-ok: #6ee7a8;
+  --ds-ok-soft: rgb(110 231 168 / 12%);
+  --ds-warn: #ffc46b;
+  --ds-warn-soft: rgb(255 196 107 / 12%);
+  --ds-bad: #ff9a9a;
+  --ds-bad-soft: rgb(255 138 138 / 13%);
+  --ds-info: #9dbcff;
+  --ds-info-soft: rgb(143 179 255 / 13%);
+  --ds-sim: #c3abff;
+  --ds-sim-soft: rgb(169 139 245 / 16%);
+  --ds-test: #ffc46b;
+  --ds-test-soft: rgb(255 196 107 / 10%);
+  --ds-neutral-soft: rgb(143 179 255 / 10%);
+  --ds-glass: rgb(10 18 54 / 62%);
+  --ds-glow-a: rgb(22 138 244 / 22%);
+  --ds-glow-b: rgb(128 65 231 / 24%);
+  --ds-shadow: 0 1px 0 rgb(255 255 255 / 4%) inset, 0 18px 40px -24px rgb(0 0 0 / 70%);
+  color-scheme: dark;
+}
+
+/* Light: RAAYL's form-control palette (ink on frosted white). */
+.ds[data-theme="light"] {
+  --ds-canvas: #f3f5fc;
+  --ds-surface: #ffffff;
+  --ds-raised: #eef1fb;
+  --ds-sunken: #e8ecf8;
+  --ds-fg: #0a1236;
+  --ds-fg-muted: #3b4570;
+  --ds-fg-subtle: #566089;
+  --ds-line: rgb(10 18 54 / 12%);
+  --ds-line-strong: rgb(10 18 54 / 26%);
+  --ds-field: #7a83a8;
+  --ds-action: #4a5de0;
+  --ds-action-hover: #3a4cc9;
+  --ds-action-fg: #ffffff;
+  --ds-link: #2f44c8;
+  --ds-focus: #0d6fcf;
+  --ds-ok: #0b6b40;
+  --ds-ok-soft: rgb(16 150 90 / 11%);
+  --ds-warn: #7a4d00;
+  --ds-warn-soft: rgb(230 150 20 / 15%);
+  --ds-bad: #b0172e;
+  --ds-bad-soft: rgb(220 40 70 / 10%);
+  --ds-info: #1d55b0;
+  --ds-info-soft: rgb(22 138 244 / 11%);
+  --ds-sim: #5b2fc0;
+  --ds-sim-soft: rgb(128 65 231 / 11%);
+  --ds-test: #7a4d00;
+  --ds-test-soft: rgb(255 196 107 / 26%);
+  --ds-neutral-soft: rgb(10 18 54 / 6%);
+  --ds-glass: rgb(255 255 255 / 72%);
+  --ds-glow-a: rgb(22 138 244 / 12%);
+  --ds-glow-b: rgb(128 65 231 / 10%);
+  --ds-shadow: 0 1px 2px rgb(10 18 54 / 6%), 0 18px 40px -28px rgb(10 18 54 / 30%);
+  color-scheme: light;
+}
+@media (prefers-color-scheme: light) {
+  .ds:not([data-theme]) {
+    --ds-canvas: #f3f5fc;
+    --ds-surface: #ffffff;
+    --ds-raised: #eef1fb;
+    --ds-sunken: #e8ecf8;
+    --ds-fg: #0a1236;
+    --ds-fg-muted: #3b4570;
+    --ds-fg-subtle: #566089;
+    --ds-line: rgb(10 18 54 / 12%);
+    --ds-line-strong: rgb(10 18 54 / 26%);
+    --ds-field: #7a83a8;
+    --ds-action: #4a5de0;
+    --ds-action-hover: #3a4cc9;
+    --ds-action-fg: #ffffff;
+    --ds-link: #2f44c8;
+    --ds-focus: #0d6fcf;
+    --ds-ok: #0b6b40;
+    --ds-ok-soft: rgb(16 150 90 / 11%);
+    --ds-warn: #7a4d00;
+    --ds-warn-soft: rgb(230 150 20 / 15%);
+    --ds-bad: #b0172e;
+    --ds-bad-soft: rgb(220 40 70 / 10%);
+    --ds-info: #1d55b0;
+    --ds-info-soft: rgb(22 138 244 / 11%);
+    --ds-sim: #5b2fc0;
+    --ds-sim-soft: rgb(128 65 231 / 11%);
+    --ds-test: #7a4d00;
+    --ds-test-soft: rgb(255 196 107 / 26%);
+    --ds-neutral-soft: rgb(10 18 54 / 6%);
+    --ds-glass: rgb(255 255 255 / 72%);
+    --ds-glow-a: rgb(22 138 244 / 12%);
+    --ds-glow-b: rgb(128 65 231 / 10%);
+    --ds-shadow: 0 1px 2px rgb(10 18 54 / 6%), 0 18px 40px -28px rgb(10 18 54 / 30%);
+    color-scheme: light;
+  }
+}
+
+/* The page: canvas with the brand's two glows, painted by the wrapper so it does not depend on <body>. */
+.ds {
+  background:
+    radial-gradient(56rem 30rem at 8% -10%, var(--ds-glow-a), transparent 70%),
+    radial-gradient(48rem 28rem at 100% 0%, var(--ds-glow-b), transparent 68%),
+    var(--ds-canvas);
+  color: var(--ds-fg);
+  font-family: var(--font-sans);
+  font-size: 0.9375rem;
+  line-height: 1.5;
+  -webkit-font-smoothing: antialiased;
+
+  & :focus-visible {
+    outline: 2px solid var(--ds-focus);
+    outline-offset: 2px;
+  }
+  /* A focused element is never hidden under the sticky top bar. */
+  & :focus {
+    scroll-margin-top: 5.5rem;
+    scroll-margin-bottom: 1rem;
+  }
+  & ::selection {
+    background: color-mix(in oklab, var(--ds-action) 35%, transparent);
+  }
+}
+
+/* Frosted surface for the shell and hero panels only; data sits on solid surfaces so it stays readable. */
+@utility ds-glass {
+  background-color: var(--ds-glass);
+  -webkit-backdrop-filter: blur(16px) saturate(1.6);
+  backdrop-filter: blur(16px) saturate(1.6);
+  @media (prefers-reduced-transparency: reduce) {
+    background-color: var(--ds-surface);
+    -webkit-backdrop-filter: none;
+    backdrop-filter: none;
+  }
+}
+@utility ds-card {
+  background-color: var(--ds-surface);
+  border: 1px solid var(--ds-line);
+  box-shadow: var(--ds-shadow);
+}
+
+/* Motion. Moves only when the server reports a change; everything switches off for reduced motion. */
+@keyframes ds-now {
+  0%,
+  100% {
+    box-shadow: 0 0 0 0 color-mix(in oklab, var(--ds-focus) 55%, transparent);
+  }
+  60% {
+    box-shadow: 0 0 0 8px transparent;
+  }
+}
+@keyframes ds-live {
+  0%,
+  100% {
+    opacity: 1;
+  }
+  50% {
+    opacity: 0.35;
+  }
+}
+@keyframes ds-rise {
+  from {
+    opacity: 0;
+    transform: translateY(8px);
+  }
+}
+@keyframes ds-shimmer {
+  from {
+    background-position: 200% 0;
+  }
+  to {
+    background-position: -200% 0;
+  }
+}
+.ds-now {
+  animation: ds-now 1.4s ease-out infinite;
+}
+.ds-live {
+  animation: ds-live 1.6s ease-in-out infinite;
+}
+.ds-rise {
+  animation: ds-rise var(--duration-ui) var(--ease-rail) both;
+}
+.ds-fill {
+  transform-origin: left center;
+  transition: transform 420ms var(--ease-rail);
+}
+.ds-skeleton {
+  background: linear-gradient(
+    90deg,
+    var(--ds-raised) 0%,
+    color-mix(in oklab, var(--ds-raised) 55%, var(--ds-surface)) 50%,
+    var(--ds-raised) 100%
+  );
+  background-size: 200% 100%;
+  animation: ds-shimmer 1.6s linear infinite;
+}
+.ds-changed {
+  transition: background-color var(--duration-drift) ease-out;
+}
+@media (prefers-reduced-motion: reduce) {
+  .ds-now,
+  .ds-live,
+  .ds-rise,
+  .ds-skeleton {
+    animation: none;
+  }
+  .ds-fill,
+  .ds-changed {
+    transition: none;
+  }
+}

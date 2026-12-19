@@ -20,6 +20,7 @@ import {
   type Hex,
   type TransactionSerialized,
 } from "viem";
+import { checkMemoReceipt } from "./memo.ts";
 
 type RlpInput = Hex | RlpInput[];
 
@@ -211,13 +212,20 @@ export interface Evidence {
 
 export interface Expected {
   from: string;
+  /** Where the money goes. */
   to: string;
+  /** How much arrives, in native wei. */
   valueWei: string;
   chainId: number;
+  /**
+   * A memo payment (the desk's one exception): the transaction goes to the Memo contract with
+   * value 0 and exactly this calldata, and its receipt must show the money arriving.
+   */
+  call?: { to: string; data: Hex; memo: { memoId: Hex; inner: Hex } };
 }
 
 export interface Check {
-  id: "signature" | "intent" | "tx-root" | "receipt-root" | "header" | "quorum" | "final";
+  id: "signature" | "intent" | "paid" | "tx-root" | "receipt-root" | "header" | "quorum" | "final";
   label: string;
   ok: boolean;
   detail: string;
@@ -273,18 +281,21 @@ export async function verifyEvidence(ev: Evidence, expected?: Expected): Promise
   const to = parsed?.to ?? null;
   const valueWei = (parsed?.value ?? 0n).toString();
   if (expected) {
+    const call = expected.call;
     const ok =
       same(signer, expected.from) &&
-      same(to, expected.to) &&
-      valueWei === expected.valueWei &&
+      same(to, call ? call.to : expected.to) &&
+      valueWei === (call ? "0" : expected.valueWei) &&
       parsed?.chainId === expected.chainId &&
-      (parsed?.data ?? "0x") === "0x";
+      (parsed?.data ?? "0x").toLowerCase() === (call ? call.data.toLowerCase() : "0x");
     checks.push({
       id: "intent",
       label: "Matches what was signed",
       ok,
       detail: ok
-        ? "Sender, receiver, amount and chain id in the block equal the signed intent. No calldata."
+        ? call
+          ? "Sender and chain id equal the signed intent, and the transaction is exactly the approved Memo call: to Arc's Memo contract, value 0, these bytes."
+          : "Sender, receiver, amount and chain id in the block equal the signed intent. No calldata."
         : "The transaction in the block differs from the signed intent.",
     });
   }
@@ -301,6 +312,18 @@ export async function verifyEvidence(ev: Evidence, expected?: Expected): Promise
   });
 
   const receipt = ev.blockReceipts[ev.index];
+  if (expected?.call) {
+    const paid = receipt
+      ? checkMemoReceipt(receipt.logs, {
+          from: expected.from,
+          to: expected.to,
+          valueWei: BigInt(expected.valueWei),
+          memoId: expected.call.memo.memoId,
+          inner: expected.call.memo.inner,
+        })
+      : { ok: false, detail: "There is no receipt at this position." };
+    checks.push({ id: "paid", label: "Paid, with the memo", ok: paid.ok, detail: paid.detail });
+  }
   const receiptRoot = orderedTrieRoot(ev.blockReceipts.map(encodeReceipt));
   const rcOk = receiptRoot === ev.header.receiptsRoot.toLowerCase();
   const succeeded = !!receipt && (receipt.status === "success" || BigInt(receipt.status) === 1n);
